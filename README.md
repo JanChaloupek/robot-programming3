@@ -272,6 +272,9 @@ Jak testy embedded kódu fungují a jak je psát: [testovani-embedded-kodu.md](h
 
 Podrobnosti o nástroji `cpy` jsou v [docs/CircuitPython.md](docs/CircuitPython.md) a [docs/Nastroje.md](docs/Nastroje.md).
 
+### Graf hodnot z robota
+`.\cpy plot` kreslí čísla, která program vypisuje přes `print()`: průběh v čase, nebo závislost jedné hodnoty na druhé (`.\cpy plot --x=2 --y=3`). Hodnoty s různým rozsahem (PWM a rychlost v m/s): `.\cpy plot --y2=3` (pravá osa Y) nebo `.\cpy plot --split` (panely). Jména hodnot v legendě nastaví řádek `print("#plot: cas, PWM, rychlost")`. Návod s příkladem: [docs/Graf.md](docs/Graf.md).
+
 ---
 
 ## 6. Odkazy na studijní pomůcky

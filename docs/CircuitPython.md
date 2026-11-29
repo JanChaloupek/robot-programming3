@@ -259,6 +259,8 @@ while True:
 
 Pak v terminálu spusťte `cpy plot`. Otevře se okno s grafem, které se průběžně překresluje (posledních 500 měření). Řádky, které nejsou čísla (běžné výpisy), graf přeskočí. Když je na řádku jen jedno číslo, osa X je pořadové číslo měření. Graf ukončíte zavřením okna.
 
+**Závislost jedné hodnoty na druhé** (bez času): `cpy plot --x=2 --y=3` vezme jako osu X 2. číslo na řádku a kreslí jen 3. číslo, jako tečky bez spojování. Z řádku `cas, PWM, rychlost` je to rychlost kola podle PWM. Bez `--y` se kreslí všechna ostatní čísla; `--y=3` samotné ukáže jen 3. číslo v čase. **Hodnoty s různým rozsahem** (PWM 0 až 255, rychlost 0 až 0,23 m/s): `cpy plot --y2=3` dá 3. číslo na pravou osu Y s vlastním měřítkem, `cpy plot --split` každé číslo do vlastního panelu. Jména hodnot do legendy pošle řádek `print("#plot: cas, PWM, rychlost")`. Vše podrobně i s příkladem: **[Graf.md](Graf.md)**.
+
 ### D) Terminálový přístup k sériové lince
 ```bash
 # Přes Python modul na libovolném OS:

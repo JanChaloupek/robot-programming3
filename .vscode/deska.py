@@ -55,7 +55,7 @@
 #   simulace a testy na PC       pc_sim, pc_test, pc_sim_board (7)
 #   pokryti kodu testy           pc_coverage_files, pc_coverage_start/_report, pc_open_browser (7)
 #   pripojene desky, profil      collect_devices (6); mp_profile (8)
-#   konzole (REPL), graf         terminal (4); run_plotter (6)
+#   konzole (REPL), graf         terminal (4); run_plotter, data grafu PlotReader (6)
 #   panel ve VS Code             cmd_vscode (6)
 #   Testy: .vscode/tests/test_deska.py (prikazy) a test_deska_unit.py (ciste funkce).
 #
@@ -1925,34 +1925,271 @@ def parse_values(text):
         return None
 
 
-class SeriesBuffer:
-    """Posledni hodnoty pro graf. Prvni cislo na radku je osa X (napr. cas),
-    dalsi cisla jsou krivky. Kdyz je na radku jen jedno cislo, osa X je
-    poradove cislo mereni."""
+# Nepovinne pojmenovani hodnot pro graf: program na desce vypise radek
+#     #plot: cas [s], PWM, rychlost [m/s]
+# a jmena plati podle poradi cisel na radku. Muze prijit kdykoliv (i znovu -
+# jmena se prepisou). Prazdne jmeno ("cas, , rychlost") = vychozi "2. cislo".
+# Znacka je anglicky jako prikazy a volby (cpy plot).
+_PLOT_NAMES_RE = re.compile(r"^\s*#\s*plot\s*:(.*)$", re.IGNORECASE)
+PLOT_NAME_MAX = 40          # delsi jmeno se zkrati (legenda by byla pres cely graf)
 
-    def __init__(self, max_points=500):
+
+def parse_names(text):
+    """Radek '#plot: a, b, c' -> ['a', 'b', 'c']; jiny radek -> None."""
+    m = _PLOT_NAMES_RE.match(text)
+    if not m:
+        return None
+    return [n.strip()[:PLOT_NAME_MAX] for n in re.split(r"[,;]", m.group(1))]
+
+
+def plot_label(names, col, default):
+    """Popisek N. cisla na radku: jmeno z '#plot:', jinak default."""
+    return names[col - 1] if 0 < col <= len(names) and names[col - 1] else default
+
+
+class SeriesBuffer:
+    """Posledni hodnoty pro graf. Vychozi: prvni cislo na radku je osa X
+    (napr. cas), dalsi cisla jsou krivky; kdyz je na radku jen jedno cislo,
+    osa X je poradove cislo mereni.
+    x_col=N (plot --x=N): osou X je N. cislo na radku (od 1), krivky jsou
+    ostatni cisla - napr. "cas, PWM, rychlost" s x_col=2 je rychlost podle PWM.
+    Radek s mene nez N cisly se preskoci.
+    y_cols=[...] (plot --y=3,4): kreslit jen tato cisla (jinak vsechna krome X).
+    cols: kolikate cislo na radku je ktera krivka (pro legendu)."""
+
+    def __init__(self, max_points=500, x_col=None, y_cols=None):
         self.x = deque(maxlen=max_points)
         self.ys = []
+        self.cols = []
         self.max_points = max_points
+        self.x_col = None if x_col in (None, 1) else int(x_col)
+        self.y_cols = set(y_cols) if y_cols else None
         self.count = 0
 
     def add(self, values):
-        if len(values) == 1:
-            x, ys = float(self.count), values
+        """Prida radek hodnot. Vraci False, kdyz se z nej bod udelat neda."""
+        if self.x_col is None:
+            if len(values) == 1:
+                x, curves = float(self.count), [(1, values[0])]
+            else:
+                x, curves = values[0], list(enumerate(values[1:], start=2))
         else:
-            x, ys = values[0], values[1:]
+            if len(values) < self.x_col:
+                return False
+            x = values[self.x_col - 1]
+            curves = [(c, v) for c, v in enumerate(values, start=1) if c != self.x_col]
+        if self.y_cols is not None:
+            curves = [(c, v) for c, v in curves if c in self.y_cols]
+            if not curves:
+                return False                            # radek bez vybranych cisel
         self.count += 1
-        while len(self.ys) < len(ys):                       # nova krivka
-            self.ys.append(deque([float("nan")] * len(self.x), maxlen=self.max_points))
+        for c, _ in curves:
+            if c not in self.cols:                          # nova krivka
+                self.cols.append(c)
+                self.ys.append(deque([float("nan")] * len(self.x), maxlen=self.max_points))
         self.x.append(x)
-        for i, series in enumerate(self.ys):
-            series.append(ys[i] if i < len(ys) else float("nan"))
+        hodnoty = dict(curves)
+        for c, series in zip(self.cols, self.ys):
+            series.append(hodnoty.get(c, float("nan")))
+        return True
 
 
-def run_plotter(port, title, seconds=None):
+class PlotReader:
+    """Data ze seriove linky -> body grafu (bez okna a bez desky - testuje se
+    samostatne). Data chodi po kouscich: nedokonceny radek a nedokoncenou
+    sekvenci pro titulek terminalu si podrzi do dalsiho volani. Sekvence
+    pro kurzor (ESC [ ... ) se mazou az z celych radku, aby nevadilo, ze se
+    rozdelila mezi dve cteni.
+    Radek '#plot: jmeno, jmeno, ...' nastavi jmena hodnot (names); kazda
+    zmena zvysi names_version - graf podle ni prekresli legendu a osu X."""
+
+    MAX_PENDING = 4096          # radek bez konce (binarni smeti) se zahodi
+
+    def __init__(self, buf=None):
+        self.buf = buf if buf is not None else SeriesBuffer()
+        self.flt = OscFilter()
+        self.pending = b""
+        self.names = []
+        self.names_version = 0
+
+    def feed(self, data):
+        """Zpracuje prijata data, vrati pocet novych bodu."""
+        rows = (self.pending + self.flt.feed(data)).split(b"\n")
+        self.pending = rows.pop()               # posledni radek jeste neni cely
+        if len(self.pending) > self.MAX_PENDING:
+            self.pending = b""
+        nove = 0
+        for raw in rows:
+            text = _CSI_RE.sub(b"", raw).decode("utf-8", "replace")
+            names = parse_names(text)
+            if names is not None:
+                if names != self.names:
+                    self.names = names
+                    self.names_version += 1
+                continue
+            values = parse_values(text)
+            if values and self.buf.add(values):
+                nove += 1
+        return nove
+
+    def label(self, col, default):
+        return plot_label(self.names, col, default)
+
+
+def plot_x_col(opts):
+    """Volba --x=N u plot: kolikate cislo na radku je osa X (None = prvni)."""
+    if not opts.has("x"):
+        return None
+    n = opts.number("x") if opts.flags["x"] is not True else None
+    if n is None or n < 1 or n != int(n):
+        raise CpyError("Volba --x potrebuje poradi cisla na radku od 1, napr. --x=2 "
+                       "(osa X = 2. cislo: z radku 'cas, PWM, rychlost' graf rychlosti podle PWM).")
+    return int(n)
+
+
+PLOT_COLS_HINT = {
+    "y": "Volba --y potrebuje poradi cisel na radku od 1, napr. --y=3 nebo --y=2,3 "
+         "(z radku 'cas, PWM, rychlost' s --x=2 --y=3 jen rychlost podle PWM).",
+    "y2": "Volba --y2 potrebuje poradi cisel na radku od 1, napr. --y2=3 "
+          "(z radku 'cas, PWM, rychlost' s --y2=3 je rychlost na prave ose Y s vlastnim meritkem).",
+}
+
+
+def _plot_cols(opts, flag, x_col=None):
+    """Seznam poradi cisel z volby --y / --y2 (napr. '3' nebo '2,3')."""
+    if not opts.has(flag):
+        return None
+    v = opts.flags[flag]
+    if v is True:
+        raise CpyError(PLOT_COLS_HINT[flag])
+    try:
+        cols = [int(c) for c in str(v).split(",") if c.strip()]
+    except ValueError:
+        raise CpyError(PLOT_COLS_HINT[flag]) from None
+    if not cols or any(c < 1 for c in cols):
+        raise CpyError(PLOT_COLS_HINT[flag])
+    if (x_col or 1) in cols:
+        raise CpyError(f"Volba --{flag}={v}: {x_col or 1}. cislo je osa X, krivkou byt nemuze.")
+    return cols
+
+
+def plot_y_cols(opts, x_col=None):
+    """Volba --y=N nebo --y=N,M u plot: ktera cisla na radku kreslit (None = vsechna krome X)."""
+    return _plot_cols(opts, "y", x_col)
+
+
+def plot_options(opts):
+    """Volby grafu --x, --y, --y2, --split -> (x_col, y_cols, y2_cols, split).
+    --y2: tato cisla na prave ose Y s vlastnim meritkem (napr. PWM 0-255
+    vlevo, rychlost 0-0.23 m/s vpravo). --split: kazda krivka ve vlastnim
+    panelu pod sebou (vlastni meritko, spolecna osa X)."""
+    x_col = plot_x_col(opts)
+    y_cols = _plot_cols(opts, "y", x_col)
+    y2_cols = _plot_cols(opts, "y2", x_col)
+    split = opts.has("split")
+    if y2_cols and split:
+        raise CpyError("Volby --y2 a --split nejdou spolu: --split da kazde krivce vlastni panel "
+                       "s vlastnim meritkem, druha osa Y uz neni potreba.")
+    if y_cols and y2_cols and set(y_cols) & set(y2_cols):
+        raise CpyError(f"Cislo {sorted(set(y_cols) & set(y2_cols))[0]} je v --y i v --y2 - "
+                       "krivka muze byt jen na jedne ose.")
+    return x_col, y_cols, y2_cols, split
+
+
+class PlotView:
+    """Kresleni grafu z PlotReader do okna matplotlib (bez seriove linky -
+    testuje se samostatne). refresh() vola animace grafu 20x za sekundu.
+    - vychozi: jedna osa Y, cary (prubeh v case) nebo tecky (zavislost --x)
+    - y2_cols: tyto krivky na prave ose Y (vlastni meritko, carkovane)
+    - split: kazda krivka ve vlastnim panelu pod sebou, spolecna osa X
+    Krivky pribyvaji, jak prichazeji data; barva podle poradi (C0, C1, ...),
+    stejna na obou osach i v panelech."""
+
+    def __init__(self, fig, reader, x_col=None, y2_cols=None, split=False):
+        self.fig, self.reader, self.buf = fig, reader, reader.buf
+        self.zavislost = x_col not in (None, 1)
+        self.osa_x = x_col if self.zavislost else 1
+        self.vychozi_x = f"{x_col}. cislo na radku" if self.zavislost else "1. cislo na radku (napr. cas)"
+        self.y2 = set(y2_cols or ())
+        self.split = split
+        self.styl = {"ls": "none", "marker": "o", "ms": 3} if self.zavislost else {"lw": 2}
+        self.lines, self.panels, self.ax2 = [], [], None
+        self.names_version = -1
+        self._layout()
+
+    def name(self, c):
+        return self.reader.label(c, f"{c}. cislo")
+
+    def _layout(self):
+        """Osy a cary pro aktualni pocet krivek (znovu, kdyz krivka pribude)."""
+        n = len(self.buf.ys)
+        self.fig.clear()
+        self.ax2 = None
+        if self.split:
+            self.panels = list(self.fig.subplots(max(n, 1), 1, sharex=True, squeeze=False)[:, 0])
+        else:
+            self.panels = [self.fig.add_subplot(111)]
+            if self.y2:
+                self.ax2 = self.panels[0].twinx()
+        for p in self.panels:
+            p.grid(True)
+        self.lines = []
+        for i, c in enumerate(self.buf.cols):
+            styl = dict(self.styl, color=f"C{i}")
+            if c in self.y2:
+                styl.update({"marker": "s"} if self.zavislost else {"ls": "--"})
+            self.lines.append(self.axis(i).plot([], [], **styl)[0])
+        self.names_version = -1                 # popisky znovu
+
+    def axis(self, i):
+        """Osa, do ktere patri i. krivka."""
+        if self.split:
+            return self.panels[i]
+        return self.ax2 if self.buf.cols[i] in self.y2 else self.panels[0]
+
+    def _labels(self):
+        cols = self.buf.cols
+        for i, (ln, c) in enumerate(zip(self.lines, cols)):
+            prava = c in self.y2 and not self.split
+            ln.set_label(self.name(c) + (" (prava osa)" if prava else ""))
+            if self.split:
+                self.panels[i].set_ylabel(self.name(c))
+        if not self.split and self.reader.names:   # popisky os Y jen se jmeny (jinak "2. cislo" 2x)
+            self.panels[0].set_ylabel(", ".join(self.name(c) for c in cols if c not in self.y2))
+            if self.ax2 is not None:
+                self.ax2.set_ylabel(", ".join(self.name(c) for c in cols if c in self.y2))
+        xlabel = self.vychozi_x
+        if self.zavislost or 1 not in cols:     # 1. cislo jako krivka: osa X = poradi mereni
+            xlabel = self.reader.label(self.osa_x, self.vychozi_x)
+        self.panels[-1].set_xlabel(xlabel)
+        if self.lines and not self.split:
+            self.panels[0].legend(handles=self.lines, loc="upper left")
+
+    def refresh(self):
+        """Prekresli data; vraci cary (pro animaci)."""
+        if len(self.lines) != len(self.buf.ys):
+            self._layout()
+        if self.names_version != self.reader.names_version:
+            self.names_version = self.reader.names_version
+            self._labels()
+        x = list(self.buf.x)
+        for ln, series in zip(self.lines, self.buf.ys):
+            ln.set_data(x, list(series))
+        if x:
+            for ax in self.panels + ([self.ax2] if self.ax2 is not None else []):
+                ax.relim()
+                ax.autoscale_view()
+        return self.lines
+
+
+def run_plotter(port, title, seconds=None, x_col=None, y_cols=None, y2_cols=None, split=False):
     """Zivy graf hodnot, ktere program na desce vypisuje pres print().
     Na desce staci treba:   print(time.monotonic(), vzdalenost, rychlost)
-    seconds: graf se po zadane dobe sam zavre (pouziva se pri testech)."""
+    seconds: graf se po zadane dobe sam zavre (pouziva se pri testech).
+    x_col: osou X je x_col. cislo na radku (plot --x=N); body se pak kresli
+    jako tecky bez spojovani - poradi bodu nema vyznam (zavislost, ne prubeh).
+    y_cols: kreslit jen tato cisla na radku (plot --y=N,M).
+    y2_cols: tato cisla na prave ose Y (plot --y2=N); split: panely pod sebou."""
     try:
         import matplotlib.pyplot as plt
         from matplotlib.animation import FuncAnimation
@@ -1967,15 +2204,26 @@ def run_plotter(port, title, seconds=None):
         raise CpyError(f"Port {port} nelze otevrit: {e}\n"
                        "       - neni otevreny REPL / Serial Monitor v jinem okne?")
     say(f"Graf z portu {port}. Na desce vypisuj cisla oddelena carkou, napr. print(t, a, b).", "info")
+    zavislost = x_col not in (None, 1)
+    vsechny = (y_cols or []) + (y2_cols or []) if y_cols else None
+    krivky = ", ".join(f"{c}." for c in vsechny) + " cislo" if vsechny else "ostatni cisla"
+    if zavislost:
+        say(f"Osa X = {x_col}. cislo na radku, krivky = {krivky} (tecky bez spojovani).", "info")
+    elif vsechny:
+        say(f"Krivky = {krivky} na radku.", "info")
+    if y2_cols:
+        say(f"Prava osa Y (vlastni meritko): {', '.join(f'{c}.' for c in y2_cols)} cislo.", "info")
+    if split:
+        say("Kazda krivka ve vlastnim panelu (vlastni meritko).", "info")
+    say("Jmena hodnot (nepovinne): na desce print(\"#plot: cas, PWM, rychlost\").", "info")
     say("Zavreni: zavri okno grafu.", "info")
-    buf = SeriesBuffer()
-    flt = OscFilter()
-    state = {"pending": b""}
-    fig, ax = plt.subplots()
+    # zavislost: vic bodu - tecky z vice mereni se prekryvaji a tvori krivku
+    reader = PlotReader(SeriesBuffer(max_points=2000 if zavislost else 500, x_col=x_col, y_cols=vsechny))
+    buf = reader.buf
+    fig = plt.figure()
     with contextlib.suppress(Exception):
         fig.canvas.manager.set_window_title(title)
-    ax.grid(True)
-    lines = []
+    view = PlotView(fig, reader, x_col=x_col, y2_cols=y2_cols, split=split)
 
     def update(_frame):
         try:
@@ -1983,22 +2231,9 @@ def run_plotter(port, title, seconds=None):
             data = ser.read(waiting) if waiting else b""
         except Exception:                       # noqa: BLE001 - deska odpojena
             plt.close(fig)
-            return lines
-        rows = (state["pending"] + _CSI_RE.sub(b"", flt.feed(data))).split(b"\n")
-        state["pending"] = rows.pop()           # posledni radek jeste neni cely
-        for raw in rows:
-            values = parse_values(raw.decode("utf-8", "replace"))
-            if values:
-                buf.add(values)
-        while len(lines) < len(buf.ys):
-            lines.append(ax.plot([], [], lw=2, label=f"hodnota {len(lines) + 1}")[0])
-            ax.legend(loc="upper left")
-        for ln, series in zip(lines, buf.ys):
-            ln.set_data(list(buf.x), list(series))
-        if buf.x:
-            ax.relim()
-            ax.autoscale_view()
-        return lines
+            return view.lines
+        reader.feed(data)
+        return view.refresh()
 
     anim = FuncAnimation(fig, update, interval=50, cache_frame_data=False)  # noqa: F841 - musi zit
     if seconds:
@@ -3002,7 +3237,8 @@ def cp_reset(board, opts):
 
 def cp_plot(board, opts):
     """cpy plot: zivy graf hodnot ze seriove linky."""
-    run_plotter(board.port, "Graf - CircuitPython", opts.number("seconds"))
+    x_col, y_cols, y2_cols, split = plot_options(opts)
+    run_plotter(board.port, "Graf - CircuitPython", opts.number("seconds"), x_col, y_cols, y2_cols, split)
 
 
 def cp_lib(board, opts):
@@ -4234,8 +4470,9 @@ def mp_reset(opts):
 
 def mp_plot(opts):
     """mpy plot: zivy graf hodnot ze seriove linky."""
+    x_col, y_cols, y2_cols, split = plot_options(opts)     # chybna volba driv, nez se hleda deska
     mp_require()
-    run_plotter(mp_find_port(opts), "Graf - MicroPython", opts.number("seconds"))
+    run_plotter(mp_find_port(opts), "Graf - MicroPython", opts.number("seconds"), x_col, y_cols, y2_cols, split)
 
 
 def mp_select(opts):
@@ -4544,7 +4781,15 @@ HELP_MPY = """Pouziti: mpy <prikaz> [volby]          (v PowerShellu: .\\mpy <pri
   wipe                  smaze vsechny soubory na desce (s potvrzenim)
   setup                 kompletni priprava: wipe + upload + list
   reset [--hard]        restart: spusti main.py (--hard = restart cele desky)
-  plot                  zivy graf hodnot, ktere program vypisuje pres print()
+  plot [volby]          zivy graf hodnot, ktere program vypisuje pres print();
+                        osa X = 1. cislo na radku (cas). Volby:
+      --x=N             osa X = N. cislo (zavislost jedne hodnoty na druhe, tecky)
+      --y=M[,K]         kreslit jen tato cisla
+      --y2=M[,K]        tato cisla na prave ose Y s vlastnim meritkem
+      --split           kazde cislo ve vlastnim panelu pod sebou
+                        Radek 'cas, PWM, rychlost': --x=2 --y=3 = rychlost podle PWM,
+                        --y2=3 = PWM vlevo, rychlost vpravo. Jmena hodnot v legende:
+                        na desce print("#plot: cas, PWM, rychlost") - kdykoliv, i znovu
   select [port|auto]    zvoli aktivni desku (nebo interaktivni vyber)
   minify [off|simple|full|max]  zmenseni .py souboru pri nahravani (setri misto na micro:bitu)
   minify keep <jmena>   jmena, ktera se pri zmenseni nikdy neprejmenuji (unkeep = odebrat)
@@ -4583,7 +4828,15 @@ Stejne prikazy jako mpy:
   wipe [--format]       smaze obsah desky (--format = preformatovani disku)
   setup                 kompletni priprava: wipe + upload + list
   reset [--hard]        znovu spusti code.py (--hard = restart cele desky)
-  plot                  zivy graf hodnot, ktere program vypisuje pres print()
+  plot [volby]          zivy graf hodnot, ktere program vypisuje pres print();
+                        osa X = 1. cislo na radku (cas). Volby:
+      --x=N             osa X = N. cislo (zavislost jedne hodnoty na druhe, tecky)
+      --y=M[,K]         kreslit jen tato cisla
+      --y2=M[,K]        tato cisla na prave ose Y s vlastnim meritkem
+      --split           kazde cislo ve vlastnim panelu pod sebou
+                        Radek 'cas, PWM, rychlost': --x=2 --y=3 = rychlost podle PWM,
+                        --y2=3 = PWM vlevo, rychlost vpravo. Jmena hodnot v legende:
+                        na desce print("#plot: cas, PWM, rychlost") - kdykoliv, i znovu
   select [disk|auto]    zvoli aktivni desku (nebo interaktivni vyber)
   minify [off|simple|full]  zmenseni .py souboru pri zapisu na desku
   minify keep <jmena>   jmena, ktera se pri zmenseni nikdy neprejmenuji (unkeep = odebrat)
@@ -4642,7 +4895,7 @@ CPY_COMMANDS = {
     "stop": (cp_stop, {"wait"}),
     "reset": (cp_reset, {"hard"}),
     "monitor": (cp_monitor, {"restart"}),
-    "plot": (cp_plot, {"seconds"}),
+    "plot": (cp_plot, {"seconds", "x", "y", "y2", "split"}),
     "lib": (cp_lib, set()),
     "open": (cp_open, set()),
     "bootloader": (cp_bootloader, set()),
@@ -4665,7 +4918,7 @@ MPY_COMMANDS = {
     "wipe": (mp_wipe, set()),
     "setup": (mp_setup, set()),
     "reset": (mp_reset, {"hard"}),
-    "plot": (mp_plot, {"seconds"}),
+    "plot": (mp_plot, {"seconds", "x", "y", "y2", "split"}),
     "select": (mp_select, set()),
     "minify": (mp_minify, set()),
     "files": (mp_files, set()),

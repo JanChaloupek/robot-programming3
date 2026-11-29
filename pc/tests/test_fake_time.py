@@ -64,6 +64,14 @@ class TestFakeTime(unittest.TestCase):
         self.assertEqual(datetime.datetime(2026, 1, 2).strftime("%Y-%m-%d"), "2026-01-02")
         self.assertIsInstance(time.perf_counter(), float)
 
+    def test_sleep_zaokrouhluje_a_odmitne_zaporny_cas(self):
+        """sleep(0.29) posune čas o 290 ms (ne 289); záporný čas odmítne jako deska."""
+        time.sleep(0.29)
+        self.assertEqual(adafruit_ticks.ticks_ms(), 290)
+        with self.assertRaises(ValueError):
+            time.sleep(-0.01)
+        self.assertEqual(adafruit_ticks.ticks_ms(), 290)
+
 
 if __name__ == "__main__":
     unittest.main()

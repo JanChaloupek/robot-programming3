@@ -246,6 +246,8 @@ while True:
 
 Program nahrajte a spusťte (`mpy main`, `mpy reset`), pak spusťte `mpy plot`. Řádky, které nejsou čísla, graf přeskočí. Graf ukončíte zavřením okna.
 
+**Závislost jedné hodnoty na druhé** (bez času): `mpy plot --x=2 --y=3` vezme jako osu X 2. číslo na řádku a kreslí jen 3. číslo, jako tečky bez spojování (z řádku `cas, PWM, rychlost` rychlost kola podle PWM). Bez `--y` se kreslí všechna ostatní čísla. Hodnoty s různým rozsahem: `mpy plot --y2=3` (3. číslo na pravé ose Y) nebo `mpy plot --split` (každé číslo ve vlastním panelu). Jména hodnot do legendy pošle řádek `print("#plot: cas, PWM, rychlost")`. Vše podrobně: **[Graf.md](Graf.md)**.
+
 ### C) Přímé volání nástroje `mpremote` (Power User CLI)
 `mpy` uvnitř používá nástroj `mpremote`. Ten můžete volat i přímo:
 

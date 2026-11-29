@@ -60,8 +60,14 @@ def mktime(t) -> int:
 
 
 def sleep(seconds: float) -> None:
-    """Počká (sim) nebo jen posune simulovaný čas (test)."""
-    _ticks.advance_ticks(int(seconds * 1000))
+    """Počká (sim) nebo jen posune simulovaný čas (test).
+
+    Na celé milisekundy se zaokrouhluje, ne usekává: 0.29 je v počítači
+    0.28999..., useknutím by se čekalo 289 ms. Záporný čas odmítne jako
+    CircuitPython na desce (jinak by se simulovaný čas vrátil zpět)."""
+    if seconds < 0:
+        raise ValueError("sleep length must be non-negative")
+    _ticks.advance_ticks(round(seconds * 1000))
 
 
 def sleep_ms(ms: int) -> None:
