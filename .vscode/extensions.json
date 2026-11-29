@@ -1,0 +1,19 @@
+{
+    "recommendations": [
+        "ms-python.python",
+        "ms-python.vscode-pylance",
+        "wmerkens.vscode-circuitpython-v2-cursor-ai",
+        "emeraldwalk.runonsave",
+        "streetsidesoftware.code-spell-checker",
+        "streetsidesoftware.code-spell-checker-czech",
+        "oderwat.indent-rainbow",
+        "ms-vscode.powershell",
+        "jebbs.plantuml",
+        "IBM.output-colorizer",
+        "eugenejeon.codesnap-plus-fix"
+    ],
+    "unwantedRecommendations": [
+        "ms-python.autopep8",
+        "ms-python.black-formatter"
+    ]
+}

@@ -81,14 +81,14 @@ Místo funkce `time.monotonic()` (která v CircuitPythonu používá 32bitová p
 - 📖 *Podrobné vysvětlení:* [compare_tick_function.md](https://github.com/JanChaloupek/pomucky/blob/main/compare_tick_function.md).
 
 ### C. Návrhový vzor Fasáda (`JoyCarRobot`)
-Třída `JoyCarRobot` v [joycar/robot.py](joycar/robot.py) sjednocuje všechny hardwarové komponenty robota do jednoho intuitivního rozhraní:
+Třída `JoyCarRobot` v [lib_cpy/joycar/robot.py](lib_cpy/joycar/robot.py) sjednocuje všechny hardwarové komponenty robota do jednoho intuitivního rozhraní:
 - `robot.rideLine(baseSpeed=0.2, turnGain=0.4)` – proporcionální sledování čáry.
 - `robot.setVelocity(vMps, omegaRad)` – diferenciální kinematika dopředné a úhlové rychlosti.
 - `robot.stop()` – bezpečné zastavení s rozsvícením brzdových světel.
 - `robot.emergencyShutdown()` – okamžité nouzové odpojení motorů, světel i zvuku.
 - `robot.playHonk(tutu)` – spuštění znělky na pozadí.
 
-### D. Konečné stavové automaty (`utils/sm.py`)
+### D. Konečné stavové automaty (`lib_cpy/utils/sm.py`)
 Kooperativní framework pro stavové automaty umožňuje definovat komplexní autonomní mise:
 - `CPU`: Centrální dispečer a plánovač.
 - `Task`: Stav s periodickým voláním těla.
@@ -97,7 +97,7 @@ Kooperativní framework pro stavové automaty umožňuje definovat komplexní au
 - Podpora Python name-manglingu: metody pojmenované `__nazev` jsou korektně dohledány i po přejmenování kompilátorem.
 - *Původní návrh:* Martin Dostál ([výukové video](https://www.youtube.com/watch?v=NJkbWeEMMuw)), portace pro Pico:ed a přímé přechody: Jan Chaloupek.
 
-### E. Bufferované logování bez zpoždění (`utils/log.py`)
+### E. Bufferované logování bez zpoždění (`lib_cpy/utils/log.py`)
 Výpis na sériovou linku (`print`) přes USB je operace náročná na čas procesoru. Modul `utils.log` ukládá ladicí zprávy do paměťového bufferu (`log.info()`, `log.debug()`, `log.error()`).
 V superloopu se zprávy dávkově odesílají pomocí `log.flush(max_line=5)`, což eliminuje zadrhávání robota.
 
@@ -108,50 +108,59 @@ V superloopu se zprávy dávkově odesílají pomocí `log.flush(max_line=5)`, c
 ```
 3-SW_GIT/
 ├── code.py                 # Hlavní vstupní program spouštěný po zapnutí Pico:ed
-├── code_joycar.py          # Samostatně spustitelná vzorová mise pro JoyCar
-├── code_cutebot.py         # Archiv původního kódu pro platformu CuteBotPro
-├── run_test.py             # Spouštěč kompletní testovací sady na PC (115 testů)
+├── code_joycar.py          # Samostatně spustitelná vzorová mise pro JoyCar (na desku se nenahrává)
+├── code_cutebot.py         # Archiv původního kódu pro platformu CuteBotPro (na desku se nenahrává)
+├── settings.toml           # Nastavení CircuitPythonu (zatím jen komentáře)
+├── setup.bat / setup.sh    # Jednorázová příprava prostředí (.venv, rozšíření VS Code)
+├── cpy.cmd / cpy.sh        # Nástroj cpy: nahrání na desku, konzole, simulace a testy na PC
+├── run_coverage.bat        # Zkratka pro .\cpy test --coverage --html (pokrytí kódu testy)
 │
-├── joycar/                 # Modulární balík robota JoyCar
-│   ├── __init__.py         # Export veřejného API balíku
-│   ├── robot.py            # Hlavní řídicí fasáda robota JoyCarRobot
-│   ├── sensors.py          # Logika čáry, detekce křižovatek, debounce filtr
-│   ├── line_trackers.py    # Strategie sledování čáry pro 2 až 6 senzorů
-│   ├── navigation.py       # Řízení misí na křižovatkách (CrossRoadsSM, Commands)
-│   ├── lights.py           # NeoPixel světelný subsystém (potkávací, blinkry, brzdy)
-│   ├── sound.py            # Neblokující bzučák (HornController, HonkData, znělky)
-│   ├── wheels.py           # Diferenciální podvozek (dva motory)
-│   ├── wheel.py            # Řízení jednotlivého kola, deadzone, bezpečný reverz
-│   ├── calibration.py      # Model lineární kalibrace motorů CalibrateFactors
-│   ├── display.py          # Rychlý framebuffer ovladač LED matice 17x7
-│   ├── pca9633.py          # Nízkoúrovňový I2C driver PWM čipu PCA9633
-│   ├── pca9685.py          # Nízkoúrovňový I2C driver 16kanálového PWM čipu PCA9685
-│   ├── pcf8574.py          # Nízkoúrovňový I2C expandér PCF8574
-│   ├── lcd.py              # Alfanumerický textový LCD displej (HD44780 na I2C)
-│   ├── sonar.py            # Ultrazvukový dálkoměr HC-SR04 v metrech [m]
-│   ├── i2c.py              # Zabezpečený I2C context manager (zamykání sběrnice)
-│   ├── battery.py          # Měření napětí akumulátoru přes pin P2
-│   └── direction.py        # Společná enumerace směrů (LEFT, RIGHT, FORWARD...)
+├── lib/                    # Společné knihovny (na desce /lib)
+├── lib_cpy/                # Knihovny jen pro CircuitPython (na desce také /lib)
+│   ├── joycar/                 # Modulární balík robota JoyCar
+│   │   ├── __init__.py         # Export veřejného API, createJoyCarRobot(), kontrola zapojení
+│   │   ├── robot.py            # Hlavní řídicí fasáda robota JoyCarRobot
+│   │   ├── sensors.py          # Logika čáry, detekce křižovatek, debounce filtr
+│   │   ├── line_trackers.py    # Strategie sledování čáry pro 2 až 6 senzorů
+│   │   ├── navigation.py       # Řízení misí na křižovatkách (CrossRoadsSM, Commands)
+│   │   ├── lights.py           # NeoPixel světelný subsystém (potkávací, blinkry, brzdy)
+│   │   ├── sound.py            # Neblokující bzučák (HornController, HonkData, znělky)
+│   │   ├── wheels.py           # Diferenciální podvozek (dva motory)
+│   │   ├── wheel.py            # Řízení jednotlivého kola, deadzone, bezpečný reverz
+│   │   ├── calibration.py      # Model lineární kalibrace motorů CalibrateFactors
+│   │   ├── display.py          # Rychlý framebuffer ovladač LED matice 17x7
+│   │   ├── pca9633.py          # Nízkoúrovňový I2C driver PWM čipu PCA9633
+│   │   ├── pca9685.py          # Nízkoúrovňový I2C driver 16kanálového PWM čipu PCA9685
+│   │   ├── pcf8574.py          # Nízkoúrovňový I2C expandér PCF8574
+│   │   ├── lcd.py              # Alfanumerický textový LCD displej (HD44780 na I2C)
+│   │   ├── sonar.py            # Ultrazvukový dálkoměr HC-SR04 v metrech [m]
+│   │   ├── i2c.py              # Zabezpečený I2C context manager (zamykání sběrnice)
+│   │   ├── battery.py          # Měření napětí akumulátoru přes pin P2
+│   │   └── direction.py        # Společná enumerace směrů (LEFT, RIGHT, FORWARD...)
+│   │
+│   └── utils/                  # Univerzální pomocné nástroje (nezávislé na robotovi)
+│       ├── __init__.py         # Export veřejného API nástrojů
+│       ├── timer.py            # Jednorázový časovač Timer
+│       ├── period.py           # Periodický časovač Period (s automatickým restartem)
+│       ├── log.py              # Bufferovaný logovací systém s časovými značkami
+│       ├── sm.py               # Kooperativní plánovač a stavový automat (CPU, AbstractSM)
+│       └── constants.py        # Matematické konstanty (PI, TWO_PI, HALF_PI)
 │
-├── utils/                  # Univerzální pomocné nástroje (nezávislé na robotovi)
-│   ├── __init__.py         # Export veřejného API nástrojů
-│   ├── timer.py            # Jednorázový časovač Timer
-│   ├── period.py           # Periodický časovač Period (s automatickým restartem)
-│   ├── log.py              # Bufferovaný logovací systém s časovými značkami
-│   ├── sm.py               # Kooperativní plánovač a stavový automat (CPU, AbstractSM)
-│   └── constants.py        # Matematické konstanty (PI, TWO_PI, HALF_PI)
+├── pc/                     # Jen pro počítač (na desku se nenahrává)
+│   ├── tests/              # Unit testy (132), spouští je .\cpy test
+│   │   ├── create.py               # Pomocné funkce pro vytváření objektů v testech
+│   │   ├── test_create_robot.py    # Kontrola zapojení robota (chybějící čipy na I2C)
+│   │   ├── test_fake_time.py       # Falešný čas (time.monotonic, sleep, localtime)
+│   │   ├── test_line_trackers.py   # Test vyhodnocování čáry pro 2 až 6 senzorů
+│   │   ├── test_sm.py              # Test stavových automatů a hierarchie CPU
+│   │   └── ...
+│   ├── _fake/              # Simulovaný hardware (board, busio, picoed, time, ...)
+│   ├── _stubs/             # Typové definice CircuitPython API pro nápovědu v editoru
+│   └── simulace/           # Výpis simulovaného hardwaru pro .\cpy sim
 │
-├── tests/                  # Testovací sady se 115 unit testy
-│   ├── test_battery.py             # Test měření napětí akumulátoru
-│   ├── test_display.py             # Test maticového displeje Pico:ed
-│   ├── test_heartbeat.py           # Test LEDky života v Superloopu
-│   ├── test_sonar.py               # Test dálkoměru v základních jednotkách SI [m]
-│   ├── test_line_trackers.py       # Test vyhodnocování čáry pro 2 až 6 senzorů
-│   ├── test_sm.py                  # Test stavových automatů a hierarchie CPU
-│   └── ...
-│
-├── _fake/                  # Simulovaný hardware pro deterministické testy na PC
-└── _stubs/                 # Typové definice (stubs) pro CircuitPython API
+├── docs/                   # Dokumentace projektu a návody k nástrojům cpy
+├── worksheets/             # Pracovní listy pro studenty
+└── .vscode/                # deska.py (nástroje cpy), upload.toml (co jde na desku), nastavení
 ```
 
 ---
@@ -159,14 +168,17 @@ V superloopu se zprávy dávkově odesílají pomocí `log.flush(max_line=5)`, c
 ## 4. Návod k použití a experimenty pro studenty
 
 ### A. Spuštění na fyzickém robotovi JoyCar
-1. Připojte Pico:ed k počítači přes USB kabel.
-2. V systému se objeví disková jednotka `CIRCUITPY`.
-3. Zkopírujte obsah této složky (`joycar/`, `utils/`, `code.py`) do kořene disku `CIRCUITPY`.
-4. Robot se po uložení automaticky restartuje:
+1. Jednou spusťte **`setup.bat`** (Windows) nebo **`./setup.sh`** (Linux, macOS) – připraví `.venv` a rozšíření VS Code.
+2. Připojte Pico:ed k počítači datovým USB kabelem. V systému se objeví disková jednotka `CIRCUITPY`.
+3. Nahrajte projekt na desku: **`.\cpy upload`** (nebo tlačítko *CPY Upload*). Na desku jde `code.py`, `settings.toml` a knihovny z `lib/` a `lib_cpy/` (na desce `/lib/joycar`, `/lib/utils`); co přesně, ukáže `.\cpy files`.
+   Každý další uložený soubor (`Ctrl+S`) se nahraje sám.
+4. Zapněte robota (vypínač, nabitá baterie) a desku restartujte (`.\cpy reset`):
    - Zobrazí napětí baterie na čelním LED displeji.
    - Zahraje uvítací znělku `hello`.
    - Rozsvítí potkávací světla a vyrazí po čáře.
 5. Stiskem tlačítka **A** na desce Pico:ed robota kdykoliv bezpečně zastavíte.
+
+Když robot není zapnutý nebo deska není správně zasunutá, `createJoyCarRobot()` hned skončí chybou, která řekne, který čip na I2C chybí (senzory PCF8574, budič motorů PCA9633 / PCA9685). Najde-li na sběrnici jiný budič, než je v programu zvolený, poradí, jak ho zvolit (`createJoyCarRobot(driver="PCA9685")`).
 
 ### B. Zadání vlastní navigační trasy křižovatek
 V souboru [code.py](code.py) můžete změnit itinerář v proměnné `route`:
@@ -201,7 +213,7 @@ robot.stop()
 ```
 
 ### D. Tvorba vlastních melodií a znělek
-V modulu [joycar/sound.py](joycar/sound.py) můžete definovat vlastní melodii pomocí třídy `HonkData`:
+V modulu [lib_cpy/joycar/sound.py](lib_cpy/joycar/sound.py) můžete definovat vlastní melodii pomocí třídy `HonkData`:
 
 ```python
 from joycar.sound import HonkData
@@ -219,21 +231,24 @@ robot.playHonk(moje_melodie)
 
 ## 5. Vývoj a unit testy na PC (bez hardwaru)
 
-Projekt obsahuje kompletní stub/fake vrstvu (`_fake/`), která simuluje CircuitPython periferie (`busio.I2C`, `pwmio.PWMOut`, `picoed`, `adafruit_ticks`) v paměti na libovolném PC s běžným Pythonem 3.
+Projekt obsahuje kompletní falešný hardware (`pc/_fake/`), který simuluje CircuitPython periferie (`busio.I2C`, `pwmio.PWMOut`, `picoed`, `adafruit_ticks`, `time`) v paměti na libovolném PC s běžným Pythonem 3. Je stejný jako ve šabloně projektu `_vsc_init_circuitPythonProject`.
 
 ### Spuštění všech testů
-V kořenovém adresáři projektu spusťte:
+V terminálu VS Code (`Ctrl+~`) spusťte:
 
-```bash
-python run_test.py
+```powershell
+.\cpy test                 # všechny testy z pc/tests (Linux/macOS: ./cpy.sh test)
+.\cpy test test_sm         # jen testy, jejichž soubor odpovídá vzoru
 ```
 
 Výstup testovací sady:
 ```
-Ran 115 tests in 0.035s
+Ran 132 tests in 0.012s
 OK
-ALL TESTS PASSED ✔
+Vsechny testy prosly (132).
 ```
+
+Čas v testu sám neplyne: `time.sleep(5)` ho jen posune o 5 s a před každým testem začíná na 0.
 
 Testy ověřují všechny situace:
 - Správnost výpočtu odchylky od čáry a debounce filtr při přejezdu přerušované čáry.
@@ -241,6 +256,21 @@ Testy ověřují všechny situace:
 - Neblokující běh zvukových sekvencí po milisekundách.
 - Ošetření deadzone motorů a zamezení proudovým rázům při prudkém reverzu.
 - Kompletní simulaci autonomní mise robota na křižovatce.
+
+### Pokrytí kódu testy (coverage)
+```powershell
+.\cpy test --coverage      # testy + tabulka: kolik řádků code.py a knihoven testy spustily
+.\cpy test --html          # navíc htmlcov/index.html s obarveným kódem, otevře se v prohlížeči
+.\run_coverage             # zkratka pro .\cpy test --coverage --html (vypíše, jaký příkaz spouští)
+```
+Měří se to, co jde na desku (`code.py`, `lib_cpy/joycar`, `lib_cpy/utils`). Celkem 88 % (`code.py` 88 %, test simulace `pc/tests/test_code_simulation.py` spouští jeho `main()`).
+
+Jak testy embedded kódu fungují a jak je psát: [testovani-embedded-kodu.md](https://github.com/JanChaloupek/pomucky/blob/main/testovani-embedded-kodu.md).
+
+### Simulace programu na PC
+`.\cpy sim` spustí `code.py` s falešným hardwarem. Čas běží skutečně a konzole vypisuje, co dělá hardware (LED, displej, NeoPixel, bzučák). Klávesy `a` / `b` stisknou tlačítko A / B, `q` simulaci ukončí.
+
+Podrobnosti o nástroji `cpy` jsou v [docs/CircuitPython.md](docs/CircuitPython.md) a [docs/Nastroje.md](docs/Nastroje.md).
 
 ---
 
@@ -250,3 +280,4 @@ Veškeré teoretické podklady a vysvětlující texty pro studenty naleznete v 
 - [superloop.md](https://github.com/JanChaloupek/pomucky/blob/main/superloop.md) – Metafora šéfkuchaře a orchestru: proč autonomní robot nesmí používat blokující `sleep()`.
 - [compare_tick_function.md](https://github.com/JanChaloupek/pomucky/blob/main/compare_tick_function.md) – Proč používáme `adafruit_ticks` místo `time.monotonic()`.
 - [sleep.md](https://github.com/JanChaloupek/pomucky/blob/main/sleep.md) – Rozdíl v blokování procesoru mezi MicroPythonem a CircuitPythonem.
+- [testovani-embedded-kodu.md](https://github.com/JanChaloupek/pomucky/blob/main/testovani-embedded-kodu.md) – Jak se testuje embedded kód: logika oddělená od hardwaru, falešný hardware, simulovaný čas.

@@ -1,27 +1,11 @@
 @echo off
-setlocal
-
-echo === Kontrola virtualniho prostredi ===
-
-if not exist .venv (
-    echo Vytvarim .venv...
-    python -m venv .venv
-)
-
-echo Aktivace .venv...
-call .venv\Scripts\activate.bat
-
-echo === Kontrola instalace coverage ===
-python -c "import coverage" 2>nul
-if errorlevel 1 (
-    echo Instalace coverage...
-    pip install coverage
-)
-
-echo === Spoustim testy s coverage ===
-coverage run run_test.py
-
-echo === Generuji report ===
-coverage report -m
-
-endlocal
+rem run_coverage.bat - pokryti kodu testy (kolik radku kodu testy spustily).
+rem Jen zkratka: spusti nastroj cpy se spravnymi volbami. Primo se pise:
+rem     .\cpy test --coverage          tabulka v terminalu
+rem     .\cpy test --coverage --html   navic stranka htmlcov\index.html
+rem                                    s obarvenym kodem (otevre se v prohlizeci)
+rem Dalsi slova se predaji dal, napr. jen nektere testy: run_coverage test_wheel
+echo Spoustim: .\cpy test --coverage --html %*
+echo (priste staci napsat primo tento prikaz; napoveda: .\cpy help)
+echo.
+call "%~dp0cpy.cmd" test --coverage --html %*

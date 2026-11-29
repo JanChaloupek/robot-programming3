@@ -1,0 +1,7 @@
+__pycache__/
+.venv/
+_backups/
+*.code-workspace
+.vscode/.active_device.json
+.coverage
+htmlcov/

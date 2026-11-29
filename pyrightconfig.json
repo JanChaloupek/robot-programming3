@@ -1,13 +1,12 @@
 {
-  "include": ["."],
-  "stubPath": "_stubs",
-  "extraPaths": ["./lib", "./_stubs"],
-  "typoooooo": true,
-  "executionEnvironments": [
-    {
-      "root": ".",
-      "extraPaths": ["./lib", "./_stubs"],
-      "stubPath": "_stubs"
-    }
-  ]
+    "stubPath": "pc/_stubs",
+    "extraPaths": [
+        "lib",
+        "lib_cpy",
+        "lib_mpy",
+        "pc/_stubs",
+        "pc"
+    ],
+    "typeCheckingMode": "off",
+    "reportMissingModuleSource": "none"
 }
