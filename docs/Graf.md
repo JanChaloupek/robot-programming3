@@ -46,7 +46,7 @@ Graf zpracovává výstup **po řádcích**. Každý `print()` je jeden řádek 
 | `1.25, 200, 0.172` | 3 čísla: 1. číslo je osa X, 2. a 3. číslo jsou dvě křivky |
 | `1.25; 200; 0.172` nebo `1.25 200 0.172` | totéž (oddělit jde i středníkem nebo mezerou) |
 | `(1.25, 200, 0.172)` | totéž: výstup `print((t, pwm, v))` se závorkami nevadí |
-| `42` | jedno číslo: osa X je pořadí měření (1., 2., 3., …) |
+| `42` | jedno číslo: osa X je **pořadí měření** (1., 2., 3., …), ne čas |
 | `Rychlost: 0.172` | **přeskočí**, protože to není řádek jen z čísel |
 | `code.py output:`, `Stiskni A` | přeskočí (běžné texty programu nevadí) |
 | `#plot: cas [s], PWM, rychlost [m/s]` | **jména hodnot** pro legendu a osy (kapitola 3) |
@@ -293,7 +293,8 @@ Testy příkladu na PC (bez desky) jsou v [`docs/priklady/test_graf_motor.py`](p
 | Okno grafu je prázdné | Program nic nevypisuje, nebo jen text. Ověřte v konzoli (`.\cpy monitor`), že řádky obsahují **jen čísla**. |
 | Křivka je plochá čára u nuly | Hodnota má mnohem menší rozsah než ostatní (m/s vedle PWM). Dejte ji na pravou osu (`--y2=3`) nebo použijte panely (`--split`). |
 | Křivka jde po schodech | Málo desetinných míst (`0.2` místo `0.172`). U malých hodnot vypisujte `:.3f`. |
-| Na ose X jsou místo času čísla 0, 1, 2, … | Na řádku je jen jedno číslo, graf proto bere pořadí měření. Přidejte čas jako 1. číslo. |
+| Na ose X jsou místo času čísla 1, 2, 3, … (popisek `poradi mereni`) | Na řádku je jen jedno číslo, graf proto bere pořadí měření. Přidejte čas jako 1. číslo. |
+| Čára skáče po ose X tam a zpět | Program posílá jednou jedno číslo (`42`) a jindy víc čísel (`1.25, 200, 0.172`). Osa X pak střídá pořadí měření a čas. Posílejte vždy stejný počet čísel; když chcete jen jednu hodnotu, pošlete i čas: `print(f"{t:.2f}, {hodnota}")`. |
 | Čára skáče zpátky doleva | Čas se vrátil na 0 (nový `start` při každém měření). Uložte `start` jednou na začátku programu. |
 | Z jednoho čísla jsou dvě křivky | Desetinná čárka (`1,5`). Vypisujte desetinnou tečku (`1.5`). |
 | Graf se zasekává, robot reaguje pomalu | Vypisujete moc často. Stačí 10 až 20 řádků za sekundu. |

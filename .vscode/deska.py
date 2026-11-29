@@ -1950,7 +1950,7 @@ def plot_label(names, col, default):
 class SeriesBuffer:
     """Posledni hodnoty pro graf. Vychozi: prvni cislo na radku je osa X
     (napr. cas), dalsi cisla jsou krivky; kdyz je na radku jen jedno cislo,
-    osa X je poradove cislo mereni.
+    osa X je poradove cislo mereni (od 1: 1., 2., 3. mereni).
     x_col=N (plot --x=N): osou X je N. cislo na radku (od 1), krivky jsou
     ostatni cisla - napr. "cas, PWM, rychlost" s x_col=2 je rychlost podle PWM.
     Radek s mene nez N cisly se preskoci.
@@ -1970,7 +1970,7 @@ class SeriesBuffer:
         """Prida radek hodnot. Vraci False, kdyz se z nej bod udelat neda."""
         if self.x_col is None:
             if len(values) == 1:
-                x, curves = float(self.count), [(1, values[0])]
+                x, curves = float(self.count + 1), [(1, values[0])]     # poradi od 1
             else:
                 x, curves = values[0], list(enumerate(values[1:], start=2))
         else:
@@ -2158,8 +2158,9 @@ class PlotView:
             self.panels[0].set_ylabel(", ".join(self.name(c) for c in cols if c not in self.y2))
             if self.ax2 is not None:
                 self.ax2.set_ylabel(", ".join(self.name(c) for c in cols if c in self.y2))
-        xlabel = self.vychozi_x
-        if self.zavislost or 1 not in cols:     # 1. cislo jako krivka: osa X = poradi mereni
+        if not self.zavislost and 1 in cols:    # jedno cislo na radku: osa X = poradi mereni
+            xlabel = "poradi mereni"
+        else:
             xlabel = self.reader.label(self.osa_x, self.vychozi_x)
         self.panels[-1].set_xlabel(xlabel)
         if self.lines and not self.split:
