@@ -211,8 +211,13 @@ mpy setup
 # 9. Restart desky - spustí nahraný main.py (--hard = jako tlačítko RESET)
 mpy reset
 
-# 10. Živý graf hodnot, které program vypisuje přes print() (viz B)
+# 10. Živý graf hodnot, které program vypisuje přes print() (viz B);
+#     hodnoty se ukládají do data/*.csv, mpy excel = poslední měření pro český Excel
 mpy plot
+
+# 10b. Jen sledování výstupů print() bez zásahu do desky (konec Ctrl+C;
+#      --restart = program nejdřív spustí znovu)
+mpy monitor
 
 # 11. Jaké desky jsou připojené (MicroPython i CircuitPython)
 mpy devices
@@ -246,7 +251,7 @@ while True:
 
 Program nahrajte a spusťte (`mpy main`, `mpy reset`), pak spusťte `mpy plot`. Řádky, které nejsou čísla, graf přeskočí. Graf ukončíte zavřením okna.
 
-**Závislost jedné hodnoty na druhé** (bez času): `mpy plot --x=2 --y=3` vezme jako osu X 2. číslo na řádku a kreslí jen 3. číslo, jako tečky bez spojování (z řádku `cas, PWM, rychlost` rychlost kola podle PWM). Bez `--y` se kreslí všechna ostatní čísla. Hodnoty s různým rozsahem: `mpy plot --y2=3` (3. číslo na pravé ose Y) nebo `mpy plot --split` (každé číslo ve vlastním panelu). Jména hodnot do legendy pošle řádek `print("#plot: cas, PWM, rychlost")`. Vše podrobně: **[Graf.md](Graf.md)**.
+**Závislost jedné hodnoty na druhé** (bez času): `mpy plot --x=2 --y=3` vezme jako osu X 2. číslo na řádku a kreslí jen 3. číslo, jako tečky bez spojování (z řádku `cas, PWM, rychlost` rychlost kola podle PWM). Bez `--y` se kreslí všechna ostatní čísla. Hodnoty s různým rozsahem: `mpy plot --y2=3` (3. číslo na pravé ose Y) nebo `mpy plot --split` (každé číslo ve vlastním panelu). Jména hodnot do legendy pošle řádek `print("#plot: cas, PWM, rychlost")`. Přijaté hodnoty se ukládají do `data/graf_<datum>_<čas>.csv` (`--save=jméno`, `--no-save`), `mpy plot --file=last` je znovu nakreslí bez desky a `mpy excel` je převede pro český Excel. Vše podrobně: **[Graf.md](Graf.md)**.
 
 ### C) Přímé volání nástroje `mpremote` (Power User CLI)
 `mpy` uvnitř používá nástroj `mpremote`. Ten můžete volat i přímo:

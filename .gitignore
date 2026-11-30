@@ -5,3 +5,5 @@ _backups/
 .vscode/.active_device.json
 .coverage
 htmlcov/
+# vystup cpy excel u ukazek mereni (docs/priklady/*.csv)
+docs/priklady/*_excel.csv

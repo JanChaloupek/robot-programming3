@@ -71,6 +71,7 @@
 #   znovu - prikazy proto staci psat s obycejnym "python" / "python3".
 # ============================================================
 import contextlib
+import csv
 import fnmatch
 import json
 import os
@@ -733,10 +734,18 @@ def why_no_circuitpy():
 # titulek terminalu. Do vystupu nepatri, proto je filtrujeme.
 _OSC_RE = re.compile(rb"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")    # titulek terminalu
 _CSI_RE = re.compile(rb"\x1b\[[0-9;?]*[A-Za-z]")              # pohyb kurzoru, mazani radku
-# Osirely konec titulku (ESC \ bez ESC ] ... - zacatek se ztratil, videno na
-# Pico:ed s CircuitPython 9.2.7 tesne pred prvnim radkem po stisku tlacitka)
-# a jine samotne ESC: az po _OSC_RE a _CSI_RE, jinak by rozbil cele sekvence.
+# Osirely konec titulku: ESC \ bez ESC ] - zacatek titulku se ztratil (videno
+# na Pico:ed s CircuitPython 9.2.7 u prvniho vystupu po otevreni portu, napr.
+# "9.2.7 ESC \ #plot: ..." nebo jen "ESC \ #plot: ..."). Vse pred nim na radku
+# je zbytek titulku - strip_title_tail to zahodi. _ESC_RE pak smaze jine
+# samotne ESC; obe az po _OSC_RE a _CSI_RE, jinak by rozbily cele sekvence.
+_ST = b"\x1b\\"
 _ESC_RE = re.compile(rb"\x1b[@-Z\\^_]?")
+
+
+def strip_title_tail(raw):
+    """Radek bez zbytku titulku terminalu (vse do posledniho osireleho ESC \\)."""
+    return raw.rpartition(_ST)[2] if _ST in raw else raw
 
 
 class OscFilter:
@@ -1917,16 +1926,26 @@ def cmd_vscode(opts):
         say("   (nebo F1 -> 'Developer: Reload Window'). Panel nainstalovany az potom je nacte sam.")
 
 
-def parse_values(text):
-    """Z radku typu '1.5, 20, 30' nebo '(1.5, 20, 30)' udela seznam cisel.
+def parse_tokens(text):
+    """Z radku typu '1.5, 20, 30' nebo '(1.5, 20, 30)' udela seznam cisel
+    jako textu, tak jak prisla (pro ulozeni do souboru: 200 zustane 200).
     Kdyz radek neni seznam cisel (napr. bezny vypis), vrati None."""
     text = text.strip().strip("()[]")
     if not text:
         return None
+    tokens = [v for v in re.split(r"[,;\s]+", text) if v]
     try:
-        return [float(v) for v in re.split(r"[,;\s]+", text) if v]
+        for v in tokens:
+            float(v)
     except ValueError:
         return None
+    return tokens
+
+
+def parse_values(text):
+    """Jako parse_tokens, ale cisla jako float: '1.5, 20' -> [1.5, 20.0]."""
+    tokens = parse_tokens(text)
+    return None if tokens is None else [float(v) for v in tokens]
 
 
 # Nepovinne pojmenovani hodnot pro graf: program na desce vypise radek
@@ -2005,12 +2024,15 @@ class PlotReader:
     pro kurzor (ESC [ ... ) se mazou az z celych radku, aby nevadilo, ze se
     rozdelila mezi dve cteni.
     Radek '#plot: jmeno, jmeno, ...' nastavi jmena hodnot (names); kazda
-    zmena zvysi names_version - graf podle ni prekresli legendu a osu X."""
+    zmena zvysi names_version - graf podle ni prekresli legendu a osu X.
+    saver (PlotSaver): kazdy radek cisel se navic ulozi do CSV - vsechna
+    cisla, i ta, ktera graf nekresli (--x, --y)."""
 
     MAX_PENDING = 4096          # radek bez konce (binarni smeti) se zahodi
 
-    def __init__(self, buf=None):
+    def __init__(self, buf=None, saver=None):
         self.buf = buf if buf is not None else SeriesBuffer()
+        self.saver = saver
         self.flt = OscFilter()
         self.pending = b""
         self.names = []
@@ -2024,20 +2046,217 @@ class PlotReader:
             self.pending = b""
         nove = 0
         for raw in rows:
-            text = _ESC_RE.sub(b"", _CSI_RE.sub(b"", raw)).decode("utf-8", "replace")
-            names = parse_names(text)
-            if names is not None:
-                if names != self.names:
-                    self.names = names
-                    self.names_version += 1
-                continue
-            values = parse_values(text)
-            if values and self.buf.add(values):
+            raw = strip_title_tail(_CSI_RE.sub(b"", raw))
+            text = _ESC_RE.sub(b"", raw).decode("utf-8", "replace")
+            if self.line(text):
                 nove += 1
+        if self.saver is not None and rows:
+            self.saver.flush()                  # prubezne - data preziji odpojeni desky
         return nove
+
+    def line(self, text):
+        """Jeden cely radek textu. Vraci True, kdyz z nej je novy bod grafu."""
+        names = parse_names(text)
+        if names is not None:
+            if names != self.names:
+                self.names = names
+                self.names_version += 1
+            if self.saver is not None:
+                self.saver.set_names(names)
+            return False
+        tokens = parse_tokens(text)
+        if not tokens:
+            return False
+        if self.saver is not None:
+            self.saver.row(tokens)
+        return self.buf.add([float(v) for v in tokens])
 
     def label(self, col, default):
         return plot_label(self.names, col, default)
+
+
+# Ulozene hodnoty grafu: data/graf_<datum>_<cas>.csv v koreni projektu.
+# Format: CSV s carkou a desetinnou teckou (jako vypisuje deska) - primo
+# ho nacte Python, pandas i plot --file. Pro cesky Excel: cpy excel.
+# Slozka data/ se na desku nenahrava (upload.toml nahrava jen soubory v koreni).
+PLOT_DATA_DIR = PROJECT / "data"
+EXCEL_SUFFIX = "_excel"
+_DEFAULT_NAME_RE = re.compile(r"^\d+\. cislo$")
+
+
+class PlotSaver:
+    """Uklada radky cisel z grafu do CSV (carka, desetinna tecka, UTF-8).
+    - soubor se zalozi az s prvnim radkem cisel (nic neprislo = zadny soubor)
+    - hlavicka = jmena z '#plot:', chybejici jmena '1. cislo', '2. cislo', ...
+    - kdyz deska posle jina jmena, dalsi radky jdou do noveho souboru
+      (jmeno_2.csv, ...) - v jedne tabulce nejsou sloupce s ruznym vyznamem
+    - existujici soubor se neprepise (pouzije se jmeno_2.csv, ...)
+    - flush() po kazde davce dat: data preziji odpojeni desky i pad okna."""
+
+    def __init__(self, path):
+        self.base = Path(path)
+        self.names = []
+        self.files = []             # [[cesta, pocet radku], ...]
+        self._f = None
+        self._w = None
+
+    def set_names(self, names):
+        if names != self.names:
+            self.names = list(names)
+            self.close()            # dalsi radek zacne novy soubor
+
+    def _next_path(self):
+        suffix = self.base.suffix or ".csv"
+        n = 1
+        while True:
+            p = self.base.with_name(self.base.stem + ("" if n == 1 else f"_{n}") + suffix)
+            if not p.exists() and all(p != f for f, _ in self.files):
+                return p
+            n += 1
+
+    def row(self, tokens):
+        if self._f is None:
+            p = self._next_path()
+            p.parent.mkdir(parents=True, exist_ok=True)
+            self._f = open(p, "w", newline="", encoding="utf-8")
+            self._w = csv.writer(self._f, lineterminator="\n")
+            n = max(len(tokens), len(self.names))
+            self._w.writerow([plot_label(self.names, c, f"{c}. cislo") for c in range(1, n + 1)])
+            self.files.append([p, 0])
+        self._w.writerow(tokens)
+        self.files[-1][1] += 1
+
+    def flush(self):
+        if self._f is not None:
+            self._f.flush()
+
+    def close(self):
+        if self._f is not None:
+            self._f.close()
+            self._f = self._w = None
+
+
+def show_path(p):
+    """Cesta pro vypis: vuci koreni projektu, kdyz v nem lezi."""
+    try:
+        return Path(p).resolve().relative_to(PROJECT.resolve()).as_posix()
+    except ValueError:
+        return str(p)
+
+
+def plot_save_path(opts):
+    """Kam ulozit hodnoty grafu: --no-save = nikam (None), --save=jmeno
+    (bez slozky do data/, pripona .csv se doplni), jinak
+    data/graf_<datum>_<cas>.csv."""
+    if opts.has("no-save"):
+        if opts.has("save"):
+            raise CpyError("Volby --save a --no-save nejdou spolu.")
+        return None
+    v = opts.flags.get("save")
+    if v is True:
+        raise CpyError("Volba --save potrebuje jmeno souboru, napr. --save=rozjezd (ulozi data/rozjezd.csv).")
+    if not v:
+        return PLOT_DATA_DIR / time.strftime("graf_%Y-%m-%d_%H-%M-%S.csv")
+    p = Path(v)
+    if p.suffix.lower() != ".csv":
+        p = p.with_name(p.name + ".csv")
+    if not p.is_absolute():
+        p = PLOT_DATA_DIR / p if len(p.parts) == 1 else PROJECT / p
+    return p
+
+
+def find_plot_file(name=None):
+    """Ulozene mereni: jmeno, cesta (vuci aktualni slozce, koreni projektu
+    nebo data/; .csv se muze vynechat), bez jmena nejnovejsi soubor v data/."""
+    if not name:
+        files = [p for p in PLOT_DATA_DIR.glob("*.csv") if not p.stem.endswith(EXCEL_SUFFIX)]
+        if not files:
+            raise CpyError(f"Ve slozce {show_path(PLOT_DATA_DIR)}/ neni zadne ulozene mereni "
+                           "(uklada ho cpy plot / mpy plot).")
+        return max(files, key=lambda p: p.stat().st_mtime)
+    p = Path(name)
+    names = [p] if p.suffix.lower() == ".csv" else [p.with_name(p.name + ".csv"), p]
+    for n in names:
+        for c in ([n] if n.is_absolute() else [Path.cwd() / n, PROJECT / n, PLOT_DATA_DIR / n]):
+            if c.is_file():
+                return c
+    raise CpyError(f"Soubor {name} nenalezen (hledano v aktualni slozce, v projektu a v "
+                   f"{show_path(PLOT_DATA_DIR)}/).")
+
+
+def load_plot_file(reader, path):
+    """Nacte ulozene mereni (CSV z plot) do PlotReader. Vraci pocet radku cisel.
+    Prvni radek je hlavicka se jmeny, kdyz to nejsou cisla."""
+    with open(path, newline="", encoding="utf-8-sig") as f:
+        rows = [r for r in csv.reader(f) if any(c.strip() for c in r)]
+    if rows and len(rows[0]) == 1 and ";" in rows[0][0]:
+        raise CpyError(f"{show_path(path)} je soubor pro Excel (strednik, desetinna carka). "
+                       f"Graf kresli puvodni soubor (bez {EXCEL_SUFFIX}).")
+    if rows and parse_tokens(", ".join(rows[0])) is None:
+        names = ["" if _DEFAULT_NAME_RE.match(n.strip()) else n.strip() for n in rows.pop(0)]
+        if any(names):
+            reader.line("#plot: " + ", ".join(names))
+    count = 0
+    for r in rows:
+        if parse_tokens(", ".join(r)):
+            reader.line(", ".join(r))
+            count += 1
+    return count
+
+
+def csv_to_excel(src):
+    """CSV z plot (carka, desetinna tecka) -> <jmeno>_excel.csv pro cesky
+    Excel: strednik, desetinna carka, UTF-8 s BOM (Excel pak spravne ukaze
+    diakritiku v hlavicce). Text v hlavicce zustane, jak byl.
+    Vraci (cil, pocet radku cisel)."""
+    src = Path(src)
+    if src.stem.endswith(EXCEL_SUFFIX):
+        raise CpyError(f"{show_path(src)} uz je soubor pro Excel.")
+    dst = src.with_name(src.stem + EXCEL_SUFFIX + ".csv")
+    with open(src, newline="", encoding="utf-8-sig") as f:
+        rows = list(csv.reader(f))
+    if rows and len(rows[0]) == 1 and ";" in rows[0][0]:
+        raise CpyError(f"{show_path(src)} uz pouziva strednik - asi je to soubor pro Excel.")
+
+    def cell(c):
+        c = c.strip()
+        try:
+            float(c)
+        except ValueError:
+            return c
+        return c.replace(".", ",")
+
+    count = 0
+    with open(dst, "w", newline="", encoding="utf-8-sig") as f:
+        w = csv.writer(f, delimiter=";", lineterminator="\r\n")
+        for r in rows:
+            out = [cell(c) for c in r]
+            w.writerow(out)
+            if parse_tokens(", ".join(r)):
+                count += 1
+    return dst, count
+
+
+def plot_excel(opts):
+    """cpy/mpy excel [soubor]: ulozene mereni pro cesky Excel (bez desky)."""
+    src = find_plot_file(opts.args[0] if opts.args else None)
+    dst, count = csv_to_excel(src)
+    say(f"Mereni:  {show_path(src)}")
+    say(f"Excel:   {show_path(dst)}  ({count} radku, strednik, desetinna carka)", "done")
+    say("Otevri ho dvojklikem v Excelu. Puvodni soubor zustava (cte ho plot --file, Python).", "info")
+
+
+def plot_file_option(opts):
+    """Volba --file=jmeno u plot: kreslit ulozene mereni misto desky (None = deska)."""
+    if not opts.has("file"):
+        return None
+    if opts.flags["file"] is True:
+        raise CpyError("Volba --file potrebuje jmeno souboru, napr. --file=data/graf_2026-11-30_12-00-00.csv "
+                       "(--file=last = nejnovejsi mereni v data/).")
+    if opts.has("save") or opts.has("no-save"):
+        raise CpyError("Volba --file jen kresli ulozene mereni, nic neuklada - --save / --no-save nepatri k ni.")
+    v = opts.flags["file"]
+    return find_plot_file(None if v.lower() == "last" else v)
 
 
 def plot_x_col(opts):
@@ -2187,28 +2406,33 @@ class PlotView:
         return self.lines
 
 
-def run_plotter(port, title, seconds=None, x_col=None, y_cols=None, y2_cols=None, split=False):
+def run_plotter(port, title, seconds=None, x_col=None, y_cols=None, y2_cols=None, split=False,
+                save=None, file=None, tool="cpy"):
     """Zivy graf hodnot, ktere program na desce vypisuje pres print().
     Na desce staci treba:   print(time.monotonic(), vzdalenost, rychlost)
     seconds: graf se po zadane dobe sam zavre (pouziva se pri testech).
     x_col: osou X je x_col. cislo na radku (plot --x=N); body se pak kresli
     jako tecky bez spojovani - poradi bodu nema vyznam (zavislost, ne prubeh).
     y_cols: kreslit jen tato cisla na radku (plot --y=N,M).
-    y2_cols: tato cisla na prave ose Y (plot --y2=N); split: panely pod sebou."""
+    y2_cols: tato cisla na prave ose Y (plot --y2=N); split: panely pod sebou.
+    save: cesta CSV pro prijate radky (PlotSaver), None = neukladat.
+    file: misto desky nakreslit ulozene mereni (port se nepouziva)."""
     try:
         import matplotlib.pyplot as plt
         from matplotlib.animation import FuncAnimation
     except ImportError:
         raise missing_lib("matplotlib", " (graf)")
-    try:
-        import serial
-        ser = serial.Serial(port, BAUD, timeout=0)
-    except ImportError:
-        raise missing_lib("pyserial")
-    except (serial.SerialException, OSError) as e:
-        raise CpyError(f"Port {port} nelze otevrit: {e}\n"
-                       "       - neni otevreny REPL / Serial Monitor v jinem okne?")
-    say(f"Graf z portu {port}. Na desce vypisuj cisla oddelena carkou, napr. print(t, a, b).", "info")
+    ser = None
+    if file is None:
+        try:
+            import serial
+            ser = serial.Serial(port, BAUD, timeout=0)
+        except ImportError:
+            raise missing_lib("pyserial")
+        except (serial.SerialException, OSError) as e:
+            raise CpyError(f"Port {port} nelze otevrit: {e}\n"
+                           "       - neni otevreny REPL / Serial Monitor v jinem okne?")
+        say(f"Graf z portu {port}. Na desce vypisuj cisla oddelena carkou, napr. print(t, a, b).", "info")
     zavislost = x_col not in (None, 1)
     vsechny = (y_cols or []) + (y2_cols or []) if y_cols else None
     krivky = ", ".join(f"{c}." for c in vsechny) + " cislo" if vsechny else "ostatni cisla"
@@ -2220,17 +2444,29 @@ def run_plotter(port, title, seconds=None, x_col=None, y_cols=None, y2_cols=None
         say(f"Prava osa Y (vlastni meritko): {', '.join(f'{c}.' for c in y2_cols)} cislo.", "info")
     if split:
         say("Kazda krivka ve vlastnim panelu (vlastni meritko).", "info")
-    say("Jmena hodnot (nepovinne): na desce print(\"#plot: cas, PWM, rychlost\").", "info")
+    if file is None:
+        say("Jmena hodnot (nepovinne): na desce print(\"#plot: cas, PWM, rychlost\").", "info")
+    saver = PlotSaver(save) if save is not None and file is None else None
+    if saver is not None:
+        say(f"Ukladam prijate hodnoty do {show_path(saver.base)} "
+            "(jine jmeno: --save=jmeno, neukladat: --no-save).", "info")
     say("Zavreni: zavri okno grafu.", "info")
-    # zavislost: vic bodu - tecky z vice mereni se prekryvaji a tvori krivku
-    reader = PlotReader(SeriesBuffer(max_points=2000 if zavislost else 500, x_col=x_col, y_cols=vsechny))
+    # zavislost: vic bodu - tecky z vice mereni se prekryvaji a tvori krivku;
+    # ulozene mereni se kresli cele
+    max_points = None if file is not None else (2000 if zavislost else 500)
+    reader = PlotReader(SeriesBuffer(max_points=max_points, x_col=x_col, y_cols=vsechny), saver=saver)
     buf = reader.buf
+    if file is not None:
+        count = load_plot_file(reader, file)
+        say(f"Graf ze souboru {show_path(file)}: {count} radku cisel.", "info")
     fig = plt.figure()
     with contextlib.suppress(Exception):
         fig.canvas.manager.set_window_title(title)
     view = PlotView(fig, reader, x_col=x_col, y2_cols=y2_cols, split=split)
 
     def update(_frame):
+        if ser is None:
+            return view.refresh()
         try:
             waiting = ser.in_waiting
             data = ser.read(waiting) if waiting else b""
@@ -2248,8 +2484,19 @@ def run_plotter(port, title, seconds=None, x_col=None, y_cols=None, y2_cols=None
     try:
         plt.show()
     finally:
-        ser.close()
+        if ser is not None:
+            ser.close()
+        if saver is not None:
+            saver.close()
+    if file is not None:
+        say(f"Graf zavren. Nakresleno mereni: {buf.count}", "done")
+        return buf
     say(f"Graf zavren. Prijato mereni: {buf.count}", "done")
+    if saver is not None:
+        for p, n in saver.files:
+            say(f"Ulozeno: {show_path(p)} ({n} radku). Pro cesky Excel: .\\{tool} excel {show_path(p)}", "done")
+        if not saver.files:
+            say("Nic se neulozilo - neprisel zadny radek s cisly.", "info")
     return buf
 
 
@@ -2941,9 +3188,16 @@ def cp_repl(board, opts):
 
 def cp_monitor(board, opts):
     """cpy monitor: jen cte a vypisuje vystup desky (nic neposila)."""
-    with Repl(board.port) as repl:
+    monitor_port(board.port, opts.has("restart"))
+
+
+def monitor_port(port, restart=False):
+    """cpy/mpy monitor: jen cte a vypisuje vystup desky (nic neposila).
+    restart: nejdriv Ctrl+C a mekky restart Ctrl+D - program bezi od zacatku
+    (CircuitPython spusti code.py, MicroPython main.py)."""
+    with Repl(port) as repl:
         say(f"Pouzivam port: {col(repl.port, 'info')}")
-        if opts.has("restart"):
+        if restart:
             repl.interrupt()
             repl.soft_reload()
             say("Program na desce spusten znovu.", "info")
@@ -3243,7 +3497,19 @@ def cp_reset(board, opts):
 def cp_plot(board, opts):
     """cpy plot: zivy graf hodnot ze seriove linky."""
     x_col, y_cols, y2_cols, split = plot_options(opts)
-    run_plotter(board.port, "Graf - CircuitPython", opts.number("seconds"), x_col, y_cols, y2_cols, split)
+    file = plot_file_option(opts)
+    if file is not None:                        # ulozene mereni - deska neni potreba
+        run_plotter(None, f"Graf - {file.name}", opts.number("seconds"), x_col, y_cols, y2_cols, split,
+                    file=file, tool="cpy")
+        return
+    save = plot_save_path(opts)
+    run_plotter(board.port, "Graf - CircuitPython", opts.number("seconds"), x_col, y_cols, y2_cols, split,
+                save=save, tool="cpy")
+
+
+def cp_excel(board, opts):
+    """cpy excel [soubor]: ulozene mereni pro cesky Excel (deska neni potreba)."""
+    plot_excel(opts)
 
 
 def cp_lib(board, opts):
@@ -4476,8 +4742,26 @@ def mp_reset(opts):
 def mp_plot(opts):
     """mpy plot: zivy graf hodnot ze seriove linky."""
     x_col, y_cols, y2_cols, split = plot_options(opts)     # chybna volba driv, nez se hleda deska
+    file = plot_file_option(opts)
+    if file is not None:                        # ulozene mereni - deska neni potreba
+        run_plotter(None, f"Graf - {file.name}", opts.number("seconds"), x_col, y_cols, y2_cols, split,
+                    file=file, tool="mpy")
+        return
+    save = plot_save_path(opts)
     mp_require()
-    run_plotter(mp_find_port(opts), "Graf - MicroPython", opts.number("seconds"), x_col, y_cols, y2_cols, split)
+    run_plotter(mp_find_port(opts), "Graf - MicroPython", opts.number("seconds"), x_col, y_cols, y2_cols, split,
+                save=save, tool="mpy")
+
+
+def mp_excel(opts):
+    """mpy excel [soubor]: ulozene mereni pro cesky Excel (deska neni potreba)."""
+    plot_excel(opts)
+
+
+def mp_monitor(opts):
+    """mpy monitor [--restart]: jen cte a vypisuje vystup desky (nic neposila).
+    Stejne jako cpy monitor - cte port pres pyserial (mpremote takovy rezim nema)."""
+    monitor_port(mp_find_port(opts), opts.has("restart"))
 
 
 def mp_select(opts):
@@ -4781,6 +5065,8 @@ HELP_MPY = """Pouziti: mpy <prikaz> [volby]          (v PowerShellu: .\\mpy <pri
   files [pico|microbit] co se z projektu nahraje a proc se co vynecha (bez desky)
   runmain [soubor]      spusti main.py (nebo jiny soubor) z RAM bez zapisu na desku
   repl                  interaktivni konzole Pythonu na desce   (konec: Ctrl+])
+  monitor [--restart]   sleduje vystupy print() bez zasahu do desky (konec: Ctrl+C);
+                        --restart = program nejdriv spusti znovu
   list                  stromovy vypis souboru na desce
   check                 diagnostika desky
   wipe                  smaze vsechny soubory na desce (s potvrzenim)
@@ -4795,6 +5081,12 @@ HELP_MPY = """Pouziti: mpy <prikaz> [volby]          (v PowerShellu: .\\mpy <pri
                         Radek 'cas, PWM, rychlost': --x=2 --y=3 = rychlost podle PWM,
                         --y2=3 = PWM vlevo, rychlost vpravo. Jmena hodnot v legende:
                         na desce print("#plot: cas, PWM, rychlost") - kdykoliv, i znovu
+                        Prijate hodnoty se ukladaji do data/graf_<datum>_<cas>.csv:
+      --save=jmeno      ulozit do data/jmeno.csv
+      --no-save         neukladat
+      --file=soubor     nakreslit ulozene mereni (bez desky; --file=last = nejnovejsi)
+  excel [soubor]        ulozene mereni pro cesky Excel: soubor_excel.csv se strednikem
+                        a desetinnou carkou (bez jmena: nejnovejsi v data/)
   select [port|auto]    zvoli aktivni desku (nebo interaktivni vyber)
   minify [off|simple|full|max]  zmenseni .py souboru pri nahravani (setri misto na micro:bitu)
   minify keep <jmena>   jmena, ktera se pri zmenseni nikdy neprejmenuji (unkeep = odebrat)
@@ -4828,6 +5120,8 @@ Stejne prikazy jako mpy:
   files                 co se z projektu nahraje a proc se co vynecha (bez desky)
   runmain [soubor]      spusti code.py (nebo jiny soubor) z RAM bez zapisu na disk
   repl                  interaktivni konzole Pythonu na desce   (konec: Ctrl+])
+  monitor [--restart]   sleduje vystupy print() bez zasahu do desky (konec: Ctrl+C);
+                        --restart = program nejdriv spusti znovu
   list                  stromovy vypis obsahu desky
   check [--no-repl]     diagnostika desky
   wipe [--format]       smaze obsah desky (--format = preformatovani disku)
@@ -4842,6 +5136,12 @@ Stejne prikazy jako mpy:
                         Radek 'cas, PWM, rychlost': --x=2 --y=3 = rychlost podle PWM,
                         --y2=3 = PWM vlevo, rychlost vpravo. Jmena hodnot v legende:
                         na desce print("#plot: cas, PWM, rychlost") - kdykoliv, i znovu
+                        Prijate hodnoty se ukladaji do data/graf_<datum>_<cas>.csv:
+      --save=jmeno      ulozit do data/jmeno.csv
+      --no-save         neukladat
+      --file=soubor     nakreslit ulozene mereni (bez desky; --file=last = nejnovejsi)
+  excel [soubor]        ulozene mereni pro cesky Excel: soubor_excel.csv se strednikem
+                        a desetinnou carkou (bez jmena: nejnovejsi v data/)
   select [disk|auto]    zvoli aktivni desku (nebo interaktivni vyber)
   minify [off|simple|full]  zmenseni .py souboru pri zapisu na desku
   minify keep <jmena>   jmena, ktera se pri zmenseni nikdy neprejmenuji (unkeep = odebrat)
@@ -4852,7 +5152,6 @@ Stejne prikazy jako mpy:
 Jen pro CircuitPython:
   save <soubor>         zkopiruje jeden soubor (pouziva Run on Save po Ctrl+S)
   stop [--wait]         zastavi program (Ctrl+C); --wait nejdriv pocka na pripojeni desky
-  monitor [--restart]   sleduje vystupy print() bez zasahu do desky (konec: Ctrl+C)
   lib [prikaz]          knihovny pres circup: install X, uninstall X, update, list, freeze
   open                  otevre disk CIRCUITPY ve spravci souboru
   bootloader            prepne desku do rezimu BOOTSEL (disk RPI-RP2)
@@ -4900,7 +5199,8 @@ CPY_COMMANDS = {
     "stop": (cp_stop, {"wait"}),
     "reset": (cp_reset, {"hard"}),
     "monitor": (cp_monitor, {"restart"}),
-    "plot": (cp_plot, {"seconds", "x", "y", "y2", "split"}),
+    "plot": (cp_plot, {"seconds", "x", "y", "y2", "split", "save", "no-save", "file"}),
+    "excel": (cp_excel, set()),
     "lib": (cp_lib, set()),
     "open": (cp_open, set()),
     "bootloader": (cp_bootloader, set()),
@@ -4923,7 +5223,9 @@ MPY_COMMANDS = {
     "wipe": (mp_wipe, set()),
     "setup": (mp_setup, set()),
     "reset": (mp_reset, {"hard"}),
-    "plot": (mp_plot, {"seconds", "x", "y", "y2", "split"}),
+    "plot": (mp_plot, {"seconds", "x", "y", "y2", "split", "save", "no-save", "file"}),
+    "excel": (mp_excel, set()),
+    "monitor": (mp_monitor, {"restart"}),
     "select": (mp_select, set()),
     "minify": (mp_minify, set()),
     "files": (mp_files, set()),

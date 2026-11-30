@@ -31,7 +31,7 @@ while True:
 .\mpy plot          # MicroPython   (Linux, macOS: ./mpy.sh plot)
 ```
 
-Otevře se okno s grafem, které se průběžně kreslí. Graf ukončíte **zavřením okna**.
+Otevře se okno s grafem, které se průběžně kreslí. Graf ukončíte **zavřením okna**. Všechny přijaté hodnoty se zároveň ukládají do souboru ve složce `data/` (kapitola 9).
 
 > ⚠️ Graf čte stejnou sériovou linku jako konzole (REPL) nebo `cpy monitor`. Když je některá z nich otevřená, graf hlásí `Port ... nelze otevrit`. Konzoli nejdřív zavřete (`Ctrl+]`).
 
@@ -283,9 +283,71 @@ Displej ukazuje `?` (čeká), `>` (průběh) nebo `C` (charakteristika) a LED sv
 
 Testy příkladu na PC (bez desky) jsou v [`docs/priklady/test_graf_motor.py`](priklady/test_graf_motor.py). Když ho zkopírujete do `pc/tests/`, spustí je `.\cpy test` a s `--coverage` ukáže, které řádky příkladu testy prošly.
 
+**Bez desky:** v `docs/priklady/` jsou i dvě skutečná měření tohoto příkladu z desky Pico:ed, uložená grafem (kapitola 9): [`graf_motor_rozjezd.csv`](priklady/graf_motor_rozjezd.csv) (průběh A, 416 řádků) a [`graf_motor_charakteristika.csv`](priklady/graf_motor_charakteristika.csv) (charakteristika B, 26 řádků). Graf je nakreslí i bez desky:
+
+```powershell
+.\cpy plot --file=docs/priklady/graf_motor_rozjezd.csv --y2=3
+.\cpy plot --file=docs/priklady/graf_motor_rozjezd.csv --x=2 --y=3
+.\cpy plot --file=docs/priklady/graf_motor_charakteristika.csv --x=2 --y=3
+```
+
 ---
 
-## 9. Když něco nefunguje
+## 9. Uložení hodnot: soubor CSV a Excel
+
+Graf **každé přijaté měření ukládá** do souboru ve složce `data/` v projektu, např. `data/graf_2026-11-30_12-34-56.csv`. Nemusíte nic zapínat a měření se neztratí, ani když deska vypadne nebo okno spadne (zapisuje se průběžně). Po zavření okna se vypíše, kam a kolik řádků se uložilo:
+
+```text
+Ulozeno: data/graf_2026-11-30_12-34-56.csv (402 radku). Pro cesky Excel: .\cpy excel data/graf_2026-11-30_12-34-56.csv
+```
+
+Soubor je tabulka **CSV**: první řádek jsou jména z `#plot:` (chybějící jméno je `2. cislo` apod.), další řádky čísla tak, jak je deska poslala, s čárkou mezi hodnotami a desetinnou tečkou:
+
+```text
+cas [s],PWM,rychlost [m/s]
+0.05,0,0.000
+0.10,10,0.002
+```
+
+- Ukládají se **všechna čísla** z řádku, i ta, která graf s `--x` nebo `--y` nekreslí.
+- Když deska během měření pošle **jiná jména** `#plot:`, další řádky jdou do nového souboru (`…_2.csv`). V jedné tabulce tak nejsou sloupce s různým významem.
+- Složka `data/` se na desku nenahrává.
+
+| Příkaz | Co udělá |
+|---|---|
+| `.\cpy plot --save=rozjezd` | uloží do `data/rozjezd.csv` (když už existuje, do `rozjezd_2.csv`) |
+| `.\cpy plot --no-save` | nic neukládá |
+| `.\cpy plot --file=data/rozjezd.csv` | nakreslí **uložené** měření, deska není potřeba; funguje s `--x`, `--y`, `--y2`, `--split` |
+| `.\cpy plot --file=last` | nakreslí nejnovější uložené měření |
+| `.\cpy excel` | nejnovější měření pro český Excel (`…_excel.csv`) |
+| `.\cpy excel data/rozjezd.csv` | totéž pro vybraný soubor |
+| `.\cpy excel docs/priklady/graf_motor_rozjezd.csv` | ukázka z kapitoly 8 pro Excel (vznikne vedle ní) |
+
+**Kde se soubor hledá** (`--file=…` i `excel …`): jméno se zkouší postupně
+
+1. v **aktuální složce** terminálu (ve VS Code je to kořen projektu),
+2. v **kořeni projektu**,
+3. ve složce **`data/`**.
+
+Použije se první nalezený soubor. Přípona `.csv` se může vynechat a celá cesta (`C:\...\mereni.csv`) se bere přímo. Proto stačí `--file=rozjezd` pro `data/rozjezd.csv`, kdežto ukázky se zadávají i se složkou (`--file=docs/priklady/...`). Bez jména (`excel`) nebo s `--file=last` se bere nejnovější soubor ve složce `data/`, ukázky v `docs/` nikdy.
+
+**Excel:** česky nastavený Excel čeká středník a desetinnou čárku, takže původní soubor dvojklikem otevře špatně (čísla v jednom sloupci). `.\cpy excel` vedle něj vytvoří `…_excel.csv` se středníkem a desetinnou čárkou, který se dvojklikem otevře správně. Původní soubor zůstává; čte ho `plot --file`, Python i tabulkové programy s anglickým formátem čísel.
+
+V Pythonu na počítači soubor načtete třeba takto:
+
+```python
+import csv
+
+with open("data/rozjezd.csv", newline="", encoding="utf-8") as f:
+    radky = list(csv.reader(f))
+jmena, data = radky[0], [[float(c) for c in r] for r in radky[1:]]
+```
+
+Obrázek grafu uložíte ikonou diskety v okně grafu (PNG).
+
+---
+
+## 10. Když něco nefunguje
 
 | Problém | Příčina a řešení |
 |---|---|
@@ -303,6 +365,8 @@ Testy příkladu na PC (bez desky) jsou v [`docs/priklady/test_graf_motor.py`](p
 | `Volby --y2 a --split nejdou spolu` | Vyberte jedno: dvě osy (`--y2`), nebo panely (`--split`). |
 | V legendě je `2. cislo` místo jména | Řádek `#plot:` přišel dřív, než se graf otevřel, nebo nezačíná přesně `#plot:`. Vypisujte ho na začátku každého měření. |
 | Jména patří ke špatným křivkám | Pořadí jmen v `#plot:` neodpovídá pořadí čísel v datech. |
+| Excel ukáže všechna čísla v jednom sloupci | Otevřeli jste původní soubor. Použijte `.\cpy excel` a otevřete `…_excel.csv`. |
+| `... je soubor pro Excel` u `plot --file` | Graf kreslí původní soubor (bez `_excel`). |
 
 ---
 
@@ -320,4 +384,9 @@ print(f"{t:.2f}, {pwm}, {v:.3f}")      jeden radek = jedno mereni, jen cisla, de
 .\cpy plot --x=2 --y=3                 3. cislo podle 2. cisla, tecky
 .\mpy plot ...                         totez pro MicroPython
 zavreni grafu: zavrit okno
+
+ukladani: vzdy do data/graf_<datum>_<cas>.csv
+.\cpy plot --save=rozjezd               do data/rozjezd.csv      --no-save   neukladat
+.\cpy plot --file=last                  nakreslit posledni ulozene mereni (bez desky)
+.\cpy excel                             posledni mereni pro cesky Excel (..._excel.csv)
 ```

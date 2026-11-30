@@ -206,7 +206,8 @@ cpy setup
 # 9. Restart programu (--hard = restart celé desky)
 cpy reset
 
-# 10. Živý graf hodnot, které program vypisuje (viz C)
+# 10. Živý graf hodnot, které program vypisuje (viz C);
+#     hodnoty se ukládají do data/*.csv, cpy excel = poslední měření pro český Excel
 cpy plot
 
 # 11. Jaké desky jsou připojené (CircuitPython i MicroPython)
@@ -229,7 +230,7 @@ cpy files
 |---|---|
 | `cpy save <soubor>` | zkopíruje jeden soubor – to volá Run on Save po `Ctrl+S` |
 | `cpy stop` | zastaví program (`Ctrl+C`), deska zůstane v REPL; `--wait` nejdřív počká na připojení desky |
-| `cpy monitor` | sleduje výstupy `print()` bez zásahu do desky; `--restart` program nejdřív spustí znovu |
+| `cpy monitor` | sleduje výstupy `print()` bez zásahu do desky; `--restart` program nejdřív spustí znovu (pro MicroPython: `mpy monitor`) |
 | `cpy lib install <jméno>` | knihovny z Adafruit Bundle přes nástroj `circup` (viz kapitola 6) |
 | `cpy open` | otevře disk `CIRCUITPY` ve správci souborů |
 | `cpy bootloader` | přepne desku do režimu BOOTSEL (disk `RPI-RP2`) |
@@ -259,7 +260,7 @@ while True:
 
 Pak v terminálu spusťte `cpy plot`. Otevře se okno s grafem, které se průběžně překresluje (posledních 500 měření). Řádky, které nejsou čísla (běžné výpisy), graf přeskočí. Když je na řádku jen jedno číslo, osa X je pořadové číslo měření. Graf ukončíte zavřením okna.
 
-**Závislost jedné hodnoty na druhé** (bez času): `cpy plot --x=2 --y=3` vezme jako osu X 2. číslo na řádku a kreslí jen 3. číslo, jako tečky bez spojování. Z řádku `cas, PWM, rychlost` je to rychlost kola podle PWM. Bez `--y` se kreslí všechna ostatní čísla; `--y=3` samotné ukáže jen 3. číslo v čase. **Hodnoty s různým rozsahem** (PWM 0 až 255, rychlost 0 až 0,23 m/s): `cpy plot --y2=3` dá 3. číslo na pravou osu Y s vlastním měřítkem, `cpy plot --split` každé číslo do vlastního panelu. Jména hodnot do legendy pošle řádek `print("#plot: cas, PWM, rychlost")`. Vše podrobně i s příkladem: **[Graf.md](Graf.md)**.
+**Závislost jedné hodnoty na druhé** (bez času): `cpy plot --x=2 --y=3` vezme jako osu X 2. číslo na řádku a kreslí jen 3. číslo, jako tečky bez spojování. Z řádku `cas, PWM, rychlost` je to rychlost kola podle PWM. Bez `--y` se kreslí všechna ostatní čísla; `--y=3` samotné ukáže jen 3. číslo v čase. **Hodnoty s různým rozsahem** (PWM 0 až 255, rychlost 0 až 0,23 m/s): `cpy plot --y2=3` dá 3. číslo na pravou osu Y s vlastním měřítkem, `cpy plot --split` každé číslo do vlastního panelu. Jména hodnot do legendy pošle řádek `print("#plot: cas, PWM, rychlost")`. Přijaté hodnoty se ukládají do `data/graf_<datum>_<čas>.csv` (`--save=jméno`, `--no-save`), `cpy plot --file=last` je znovu nakreslí bez desky a `cpy excel` je převede pro český Excel. Vše podrobně i s příkladem: **[Graf.md](Graf.md)**.
 
 ### D) Terminálový přístup k sériové lince
 ```bash
