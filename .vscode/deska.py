@@ -86,7 +86,7 @@ from collections import deque
 from pathlib import Path
 
 SCRIPT_NAME = "deska.py"
-SCRIPT_VERSION = "2.11"
+SCRIPT_VERSION = "2.12"
 SCRIPT_DATE = "2026-11-30"
 
 
@@ -495,6 +495,28 @@ def _win_drives(label):
     return found
 
 
+FILE_READ_ONLY_VOLUME = 0x00080000
+
+
+def drive_read_only(drive):
+    """Hlasi system disk jako jen pro cteni (deska ho poslala chraneny proti
+    zapisu)? Nic nezapisuje - jen se zepta systemu. None = nejde zjistit.
+    Windows: priznak svazku FILE_READ_ONLY_VOLUME, jinde statvfs ST_RDONLY."""
+    if IS_WIN:
+        import ctypes
+        flags = ctypes.c_ulong(0)
+        k = ctypes.windll.kernel32
+        k.SetErrorMode(1)                               # SEM_FAILCRITICALERRORS
+        root = str(drive).rstrip("\\/") + "\\"
+        if not k.GetVolumeInformationW(root, None, 0, None, None, ctypes.byref(flags), None, 0):
+            return None
+        return bool(flags.value & FILE_READ_ONLY_VOLUME)
+    try:
+        return bool(os.statvfs(drive).f_flag & os.ST_RDONLY)
+    except (OSError, AttributeError):
+        return None
+
+
 def wait_for(fn, timeout, step=0.5):
     """Opakovane vola fn(), dokud nevrati neco pravdiveho (nebo vyprsi cas)."""
     end = time.monotonic() + timeout
@@ -558,8 +580,9 @@ def ports_for_uid(uid, ports=None):
     return same
 
 
-def load_active_target(platform):
-    """Nacte rucne zvolenou desku (mpy / cpy) z .vscode/.active_device.json."""
+def load_active_raw(platform):
+    """Rucne zvolena deska (mpy / cpy) tak, jak je ulozena v .vscode/.active_device.json
+    (disk, port nebo jmeno desky)."""
     if not ACTIVE_FILE.is_file():
         return None
     with contextlib.suppress(Exception):
@@ -567,6 +590,15 @@ def load_active_target(platform):
         key = "mpy" if platform in ("mpy", "micropython") else "cpy"
         return data.get(key) or data.get("micropython" if key == "mpy" else "circuitpython")
     return None
+
+
+def load_active_target(platform):
+    """Rucne zvolena deska (mpy / cpy). Kdyz je ulozene jmeno desky (cpy/mpy name),
+    vrati jeji aktualni disk nebo port - deska se najde podle UID, i kdyz
+    dostala jine pismeno disku nebo jiny COM port."""
+    target = load_active_raw(platform)
+    key = "mpy" if platform in ("mpy", "micropython") else "cpy"
+    return resolve_board_name(target, key) if target else target
 
 
 def save_active_target(platform, target):
@@ -612,6 +644,97 @@ def save_hw(uid, board_id, hw):
     with contextlib.suppress(OSError):
         HW_FILE.parent.mkdir(parents=True, exist_ok=True)
         HW_FILE.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
+# Jmena desek (cpy name / mpy name): {UID: jmeno} v NAMES_FILE u uzivatele
+# (vedle HW_FILE). UID cipu je i seriove cislo USB portu, takze jmeno plati
+# pro CircuitPython i MicroPython, po wipe i po prehrani firmwaru - ale jen
+# na tomto PC. Jmeno se ukazuje v devices / panelu a da se pouzit v select.
+NAMES_FILE = HW_FILE.parent / "jmena_desek.json"
+BOARD_NAME_MAX = 24
+_BOARD_NAME_RE = re.compile(r"^\w[\w .\-]*$")
+_NOT_A_NAME_RE = re.compile(r"^(COM\d+|[A-Za-z]:\\?|/dev/.*|auto|none|clear|reset)$", re.IGNORECASE)
+
+
+def load_names():
+    with contextlib.suppress(Exception):
+        data = json.loads(NAMES_FILE.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            return {str(k).upper(): str(v) for k, v in data.items() if v}
+    return {}
+
+
+def name_of(uid):
+    """Jmeno desky podle UID, nebo None."""
+    return load_names().get(uid.upper()) if uid else None
+
+
+def uid_of_name(name):
+    """UID desky s timto jmenem (bez ohledu na velka/mala pismena), nebo None."""
+    if not name:
+        return None
+    want = str(name).strip().casefold()
+    for uid, n in load_names().items():
+        if n.casefold() == want:
+            return uid
+    return None
+
+
+def check_board_name(name):
+    """Overi jmeno desky; vrati ho bez okrajovych mezer, jinak CpyError."""
+    name = (name or "").strip()
+    if not name:
+        raise CpyError("Chybi jmeno desky.")
+    if len(name) > BOARD_NAME_MAX:
+        raise CpyError(f"Jmeno desky muze mit nejvys {BOARD_NAME_MAX} znaku.")
+    if not _BOARD_NAME_RE.match(name):
+        raise CpyError("Jmeno desky: pismena, cislice, mezera, tecka, '-' a '_' (zacina pismenem nebo cislici).")
+    if _NOT_A_NAME_RE.match(name):
+        raise CpyError(f"'{name}' nejde pouzit jako jmeno desky - vypada jako port, disk nebo volba select.")
+    return name
+
+
+def save_name(uid, name):
+    """Ulozi jmeno desky (None = smaze). Jmeno nesmi mit jina deska."""
+    uid = uid.upper()
+    data = load_names()
+    if name:
+        other = uid_of_name(name)
+        if other and other != uid:
+            raise CpyError(f"Jmeno '{name}' uz ma jina deska (UID {other}). "
+                           "Nejdriv ho u ni zrus: name --clear (s vybranou tou deskou).")
+        data[uid] = name
+    else:
+        data.pop(uid, None)
+    try:
+        NAMES_FILE.parent.mkdir(parents=True, exist_ok=True)
+        NAMES_FILE.write_text(json.dumps(data, indent=2, sort_keys=True, ensure_ascii=False) + "\n",
+                              encoding="utf-8")
+    except OSError as e:
+        raise CpyError(f"Jmeno se nepodarilo ulozit do {NAMES_FILE}: {e}")
+
+
+def resolve_board_name(target, tool):
+    """Jmeno desky -> jeji aktualni disk (cpy) nebo port. Neni to jmeno, nebo
+    deska neni pripojena -> target beze zmeny (pak nic neodpovida)."""
+    uid = uid_of_name(target)
+    if not uid:
+        return target
+    if tool == "cpy":
+        for d in find_drives(DRIVE_LABEL):
+            if read_boot_out(d)["uid"].upper() == uid:
+                return str(d)
+    for p in list_ports():
+        # jen port te platformy: deska s CircuitPythonem neni vyber pro mpy (a naopak)
+        if (p.serial_number or "").upper() == uid and is_micropython_port(p) == (tool == "mpy"):
+            return p.device
+    return target
+
+
+def with_board_name(name, uid):
+    """Popis desky s jejim jmenem na zacatku: 'Robot1 - ELECFREAKS PICO:ED'."""
+    label = name_of(uid)
+    return f"{label} - {name}" if label else name
 
 
 class Board:
@@ -1745,17 +1868,19 @@ def collect_devices():
         devices.append({
             "platform": "circuitpython", "tool": "cpy",
             "port": same[0].device if same else None, "drive": str(d),
-            "name": name,
+            "name": with_board_name(name, info["uid"]),
             "firmware": info["line"].split(";")[0].strip() if info["line"] else None,
-            "note": note, "hw": hw,
+            "note": note, "hw": hw, "label": name_of(info["uid"]), "uid": info["uid"].upper() or None,
         })
     for p in ports:
         if p.device not in used and known_name(p, CP_DEVICES):
             used.add(p.device)
+            uid = (p.serial_number or "").upper()
             devices.append({
                 "platform": "circuitpython", "tool": "cpy", "port": p.device, "drive": None,
-                "name": known_name(p, CP_DEVICES), "firmware": None,
+                "name": with_board_name(known_name(p, CP_DEVICES), uid), "firmware": None,
                 "note": "disk CIRCUITPY nenalezen (vypnuty v boot.py?)",
+                "label": name_of(uid), "uid": uid or None,
             })
     for p in ports:
         if p.device not in used and is_micropython_port(p):
@@ -1763,14 +1888,15 @@ def collect_devices():
             name = known_name(p, MP_DEVICES) or p.description
             # Deska, ktera uz jednou mela CircuitPython, je zname i po prehrani
             # na MicroPython: seriove cislo portu = UID cipu.
-            rec = load_hw().get((p.serial_number or "").upper())
+            uid = (p.serial_number or "").upper()
+            rec = load_hw().get(uid)
             hw = rec.get("hw") if isinstance(rec, dict) and rec.get("board_id") == PICOED_BOARD_ID else None
             if hw:
                 name = f"ELECFREAKS Pico:ed (MicroPython) (HW {hw})"
             devices.append({
                 "platform": "micropython", "tool": "mpy", "port": p.device, "drive": None,
-                "name": name, "firmware": None,
-                "note": None, "usb": vidpid(p), "hw": hw,
+                "name": with_board_name(name, uid), "firmware": None,
+                "note": None, "usb": vidpid(p), "hw": hw, "label": name_of(uid), "uid": uid or None,
             })
     for d in find_drives(BOOT_LABEL):
         devices.append({
@@ -1834,7 +1960,12 @@ def cmd_devices(opts):
         say(title, "info")
         for d in items:
             where = f"{d['port'] or '':<8} " + (f"disk {d['drive']}   " if d["drive"] else "")
-            text = d["firmware"] + "; " + d["name"] if d["firmware"] else d["name"]
+            name, label = d["name"], d.get("label")
+            if label and name.startswith(label + " - "):
+                name = name[len(label) + 3:]            # jmeno desky jde na zacatek radku
+            text = d["firmware"] + "; " + name if d["firmware"] else name
+            if label:
+                text = col(f'"{label}"', "info") + "  " + text
             extra = f"   (USB {d['usb']})" if d.get("usb") else ""
             status = ""
             if d.get("selected"):
@@ -3371,8 +3502,30 @@ except AttributeError:
 """
 
 
+def cp_check_writable(board, drive):
+    """cpy check: je disk CIRCUITPY zapisovatelny? Zjistuje se bez zapisu
+    (drive_read_only). Jen pro cteni -> jednou automaticky restart desky jako
+    pri nahravani (cp_auto_restart, se stejnymi pojistkami). Vraci (disk, ok);
+    disk se po restartu muze zmenit."""
+    if not drive_read_only(drive):              # False = zapisovatelny, None = nejde zjistit
+        return drive, True
+    warn(f"Disk {drive} je jen pro cteni (deska ho hlasi chraneny proti zapisu) - nahrat program nepujde.")
+    new = cp_auto_restart(board, drive, lambda t, k: say("   " + t, k))
+    if new and not drive_read_only(new):
+        say(f"   zapis   : po restartu desky je disk {new} zase zapisovatelny", "done")
+        return new, True
+    tips = cp_write_tips()
+    with contextlib.suppress(OSError):
+        if "remount" in ((new or drive) / "boot.py").read_text(encoding="utf-8", errors="replace"):
+            tips = ("boot.py se storage.remount() zamyka disk pro PC - smaz ho z programu na desce: "
+                    "v .\\cpy repl napis  import os; os.remove('/boot.py')  a pak .\\cpy reset --hard",)
+    say(col("ERROR", "error") + f": Disk {new or drive} zustava jen pro cteni."
+        + "".join(f"\n       - {t}" for t in tips))
+    return new or drive, False
+
+
 def cp_check(board, opts):
-    """cpy check: diagnostika - disk, firmware, port, test REPL."""
+    """cpy check: diagnostika - disk (i zda je zapisovatelny), firmware, port, test REPL."""
     problems = 0
     say("1) Disk CIRCUITPY", "info")
     drive = board.drive_or_none()
@@ -3380,6 +3533,9 @@ def cp_check(board, opts):
         say(col("ERROR", "error") + ": Disk CIRCUITPY nenalezen.\n" + why_no_circuitpy())
         problems += 1
     else:
+        drive, ok = cp_check_writable(board, drive)
+        if not ok:
+            problems += 1
         du = shutil.disk_usage(drive)
         boot = read_boot_out(drive)
         say(f"   disk    : {drive}  ({fmt_size(du.total)}, volno {fmt_size(du.free)})")
@@ -3710,13 +3866,15 @@ def cp_flash(board, opts):
 
 
 def cp_select(board, opts):
-    """cpy select [disk|port|auto]: vybere aktivni desku pro CircuitPython."""
-    target = opts.args[0] if opts.args else None
+    """cpy select [disk|port|jmeno|auto]: vybere aktivni desku pro CircuitPython."""
+    target = " ".join(opts.args) if opts.args else None
     drives = find_drives(DRIVE_LABEL)
     if target:
         if target.lower() in ("auto", "none", "clear", "reset"):
             save_active_target("cpy", None)
             say("Aktivni CircuitPython deska: automaticky vyber (prvni nalezena).", "done")
+            return 0
+        if select_by_name("cpy", target):
             return 0
         save_active_target("cpy", target)
         say(f"Aktivni CircuitPython deska nastavena na: {target}", "done")
@@ -3738,7 +3896,7 @@ def cp_select(board, opts):
         tag = " (aktivni)" if is_active else ""
         boot = read_boot_out(d)
         name = boot["line"].split(";")[-1].strip() if ";" in boot["line"] else boot["board_id"]
-        say(f"  [{i}] {str(d):<6} {name}{tag}")
+        say(f"  [{i}] {str(d):<6} {with_board_name(name, boot['uid'])}{tag}")
     say("  [a] Automaticky vyber (vychozi deska)")
 
     if not stdin_is_console():
@@ -4889,14 +5047,16 @@ def mp_monitor(opts):
 
 
 def mp_select(opts):
-    """mpy select [port|auto]: vybere aktivni desku pro MicroPython."""
-    target = opts.args[0] if opts.args else None
+    """mpy select [port|jmeno|auto]: vybere aktivni desku pro MicroPython."""
+    target = " ".join(opts.args) if opts.args else None
     found = [p for p in list_ports() if is_micropython_port(p)]
 
     if target:
         if target.lower() in ("auto", "none", "clear", "reset"):
             save_active_target("mpy", None)
             say("Aktivni MicroPython deska: automaticky vyber (prvni nalezena).", "done")
+            return 0
+        if select_by_name("mpy", target):
             return 0
         matched = [p for p in found if p.device.upper() == target.upper()]
         save_active_target("mpy", target.upper())
@@ -4921,7 +5081,7 @@ def mp_select(opts):
     for i, p in enumerate(found, 1):
         is_active = (p.device.upper() == str(curr).upper()) if curr else (i == 1)
         tag = " (aktivni)" if is_active else ""
-        name = known_name(p, MP_DEVICES) or p.description
+        name = with_board_name(known_name(p, MP_DEVICES) or p.description, p.serial_number or "")
         say(f"  [{i}] {p.device:<7} {name}{tag}")
     say("  [a] Automaticky vyber (vychozi deska)")
 
@@ -4949,6 +5109,219 @@ def mp_select(opts):
     except ValueError:
         say("Neplatna volba.", "error")
     return 0
+
+
+# --- Jmena desek (cpy name / mpy name) -----
+def select_by_name(tool, target):
+    """cpy/mpy select <jmeno>: ulozi jmeno (ne disk/port) - deska se pak najde
+    podle UID, i kdyz dostane jine pismeno disku nebo COM port. False = target
+    neni jmeno zadne desky."""
+    uid = uid_of_name(target)
+    if not uid:
+        return False
+    name = load_names()[uid]
+    plat = "CircuitPython" if tool == "cpy" else "MicroPython"
+    dev = next((d for d in collect_devices() if d.get("uid") == uid), None)
+    if dev and dev["platform"] in ("circuitpython", "micropython") and dev["tool"] != tool:
+        other = "MicroPython" if dev["tool"] == "mpy" else "CircuitPython"
+        raise CpyError(f"Deska '{name}' ma {other}, ne {plat} - vyber ji prikazem: .\\{dev['tool']} select {name}")
+    save_active_target(tool, name)
+    where = resolve_board_name(name, tool)
+    if where != name:
+        say(f"Aktivni {plat} deska: '{name}' ({where}). Najde se podle UID i po zmene disku nebo portu.", "done")
+    else:
+        say(f"Aktivni {plat} deska nastavena na '{name}' (aktualne neni pripojena).", "warn")
+    return True
+
+
+def board_name_cmd(tool, uid, where, opts):
+    """Spolecna cast cpy name / mpy name pro uz nalezenou desku (UID, popis kde je)."""
+    if not uid:
+        raise CpyError(f"UID desky {where} nejde zjistit - jmeno nemam k cemu ulozit.")
+    old = name_of(uid)
+    if opts.has("clear"):
+        save_name(uid, None)
+        if old and load_active_raw(tool) == old:
+            save_active_target(tool, None)
+        say(f"Deska {where}: jmeno zruseno" + (f" (bylo '{old}')." if old else " (zadne nemela)."), "done")
+        return 0
+    if opts.args:
+        name = check_board_name(" ".join(opts.args))
+        save_name(uid, name)
+        for t in ("cpy", "mpy"):                    # vybrana podle stareho jmena -> nove jmeno
+            if old and load_active_raw(t) == old:
+                save_active_target(t, name)
+        say(f"Deska {where} se jmenuje '{name}'" + (f" (driv '{old}')" if old and old != name else "") + ".", "done")
+        say(f"   Vybrat ji: .\\{tool} select {name}   (najde se i po zmene disku nebo portu)")
+        say(f"   Jmeno plati jen na tomto PC: {NAMES_FILE}")
+        return 0
+    say(f"Deska {where}: " + (f"jmeno '{old}'" if old else "zatim bez jmena"), "info")
+    names = load_names()
+    if names:
+        connected = {d.get("uid") for d in collect_devices() if d.get("uid")}
+        say("Pojmenovane desky na tomto PC:")
+        for u, n in sorted(names.items(), key=lambda kv: kv[1].casefold()):
+            say(f"   {n:<{BOARD_NAME_MAX}}  UID {u}" + ("  (pripojena)" if u in connected else ""))
+    say(f"Pojmenovat: .\\{tool} name Robot1   zrusit: .\\{tool} name --clear   vybrat: .\\{tool} select Robot1")
+    return 0
+
+
+def cp_name(board, opts):
+    """cpy name [jmeno | --clear]: jmeno aktivni desky s CircuitPythonem."""
+    drive = board.drive_or_none()
+    uid = board.boot_info()["uid"] if drive else ""
+    port = None
+    with contextlib.suppress(CpyError):
+        port = board.port_or_none()
+    if not uid and port:
+        uid = next(((p.serial_number or "") for p in list_ports() if p.device == port), "")
+    if not drive and not port:
+        raise CpyError("Deska s CircuitPythonem nenalezena (disk CIRCUITPY ani port).")
+    where = " / ".join(str(x) for x in (drive, port) if x)
+    return board_name_cmd("cpy", uid.upper(), where, opts)
+
+
+def mp_name(opts):
+    """mpy name [jmeno | --clear]: jmeno aktivni desky s MicroPythonem."""
+    port, desc, tips = mp_locate(opts)
+    if not port:
+        raise CpyError("MicroPython deska nenalezena.\n" + "\n".join("       - " + t for t in tips))
+    uid = next(((p.serial_number or "") for p in list_ports() if p.device.upper() == port.upper()), "")
+    return board_name_cmd("mpy", uid.upper(), port, opts)
+
+
+# --- Ktera deska to je? (cpy identify / mpy identify, zkratka blink) -----
+# Program na desce se zastavi (Ctrl+C), kratky kod v raw REPL blika LED
+# (Pico:ed v1/v2 GP25, Pico, Pico 2 W: board.LED / Pin("LED")), u Pico:ed
+# s CircuitPythonem navic cely displej; micro:bit LED nema - strida srdicka
+# na displeji. Pak mekky restart: program bezi znovu od zacatku.
+IDENTIFY_SECONDS = 5
+
+CP_IDENTIFY_SNIPPET = """
+import time
+led = None
+try:
+    import board, digitalio
+    led = digitalio.DigitalInOut(board.LED)
+    led.switch_to_output()
+except Exception:
+    led = None
+disp = None
+try:
+    from picoed import display as disp
+    disp.fill(0)
+except Exception:
+    disp = None
+end = time.monotonic() + %(seconds)d
+scrolled = False
+i = 0
+while time.monotonic() < end or not scrolled:
+    on = i %% 2 == 0
+    if led:
+        led.value = on
+    if disp and i == 6 and not scrolled:
+        try:
+            if led:
+                led.value = True
+            disp.fill(0)
+            disp.scroll(%(text)r)
+        except Exception:
+            disp = None
+    elif disp:
+        try:
+            disp.fill(15 if on else 0)          # slabe: cely displej naraz = proudovy naraz
+        except Exception:
+            disp = None
+    scrolled = scrolled or i >= 6
+    i += 1
+    time.sleep(0.25)
+if led:
+    led.value = False
+    led.deinit()
+if disp:
+    disp.fill(0)
+print("IDENTIFY", "led" if led else "", "displej" if disp else "")
+"""
+
+MP_IDENTIFY_SNIPPET = """
+try:
+    from microbit import display, Image, sleep
+    for i in range(4):
+        display.show(Image.HEART if i %% 2 == 0 else Image.HEART_SMALL)
+        sleep(400)
+    display.scroll(%(text)r)
+    display.show(Image.HEART)
+    sleep(800)
+    display.clear()
+    print("IDENTIFY", "", "displej")
+except ImportError:
+    import time
+    from machine import Pin
+    try:
+        led = Pin("LED", Pin.OUT)
+    except Exception:
+        led = Pin(25, Pin.OUT)
+    for i in range(%(n)d):
+        led.value(i %% 2 == 0)
+        time.sleep(0.25)
+    led.value(0)
+    print("IDENTIFY", "led", "")
+"""
+
+
+def display_text(text):
+    """Text pro displej desky: bez diakritiky (pismo displeje ji nema), jen ASCII."""
+    import unicodedata
+    plain = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode("ascii")
+    return re.sub(r"[^ -~]", "", plain).strip() or "?"
+
+
+def identify_board(port, snippet, tool, who, text):
+    """Zastavi program, blika LED / displej, po displeji projede text (jmeno
+    desky nebo port) a program spusti znovu."""
+    say(f"Deska {who}: blikam a na displej pisu '{display_text(text)}' - podivej se, ktera to je.", "info")
+    say("   Program na desce se zastavi a potom spusti znovu od zacatku.")
+    code = snippet % {"n": IDENTIFY_SECONDS * 4, "seconds": IDENTIFY_SECONDS, "text": display_text(text)}
+    try:
+        with Repl(port) as repl:
+            repl.interrupt()
+            out = repl.run_snippet(code, timeout=IDENTIFY_SECONDS + 40)     # rolovani dlouheho jmena trva
+            restarted = repl.soft_reload()
+    except OSError as e:                # serial.SerialException: deska zmizela z USB
+        raise CpyError(f"Spojeni s deskou na {port} se prerusilo ({e}).\n"
+                       "       - deska se odpojila z USB (restart, uvolneny kabel, slaby USB hub?)\n"
+                       f"       - pockej par sekund, over .\\{tool} devices a zkus to znovu")
+    parts = next((r.split()[1:] for r in out.splitlines() if r.startswith("IDENTIFY")), [])
+    what = " a ".join({"led": "LED", "displej": "displej s textem"}.get(p, p) for p in parts if p)
+    if what:
+        say(f"Hotovo: deska se ukazala - {what}.", "done")
+    else:
+        warn("Deska nema LED ani displej, ktery bych umel rozsvitit - poznas ji jen podle portu.")
+    entry = CP_ENTRY if tool == "cpy" else MP_ENTRY
+    say(f"   {entry} znovu spusten." if restarted
+        else f"   {entry} se sam nespustil - spust ho: .\\{tool} reset")
+    return 0
+
+
+def cp_identify(board, opts):
+    """cpy identify (blink): ktera deska je aktivni - zablika jeji LED (a displej)."""
+    port = board.port
+    drive = board.drive_or_none()
+    uid = board.boot_info()["uid"] if drive else next(
+        ((p.serial_number or "") for p in list_ports() if p.device == port), "")
+    label = name_of(uid)
+    who = (f"'{label}' " if label else "") + " / ".join(str(x) for x in (drive, port) if x)
+    return identify_board(port, CP_IDENTIFY_SNIPPET, "cpy", who, label or port)
+
+
+def mp_identify(opts):
+    """mpy identify (blink): ktera deska je aktivni - zablika LED (micro:bit: displej)."""
+    port, desc, tips = mp_locate(opts)
+    if not port:
+        raise CpyError("MicroPython deska nenalezena.\n" + "\n".join("       - " + t for t in tips))
+    uid = next(((p.serial_number or "") for p in list_ports() if p.device.upper() == port.upper()), "")
+    label = name_of(uid)
+    return identify_board(port, MP_IDENTIFY_SNIPPET, "mpy", (f"'{label}' " if label else "") + port, label or port)
 
 
 # --- Zmenseni souboru pri nahravani (mpy minify / cpy minify) -----
@@ -5214,7 +5587,12 @@ HELP_MPY = """Pouziti: mpy <prikaz> [volby]          (v PowerShellu: .\\mpy <pri
                         (bez desky; --file=last = nejnovejsi soubor v data/)
   excel [soubor]        ulozene mereni pro cesky Excel: soubor_excel.csv se strednikem
                         a desetinnou carkou (bez jmena: nejnovejsi v data/)
-  select [port|auto]    zvoli aktivni desku (nebo interaktivni vyber)
+  select [port|jmeno|auto]  zvoli aktivni desku (nebo interaktivni vyber); podle jmena
+                        se deska najde i po zmene portu
+  name [jmeno]          pojmenuje aktivni desku (napr. Robot1); bez jmena ukaze jmena,
+                        --clear jmeno zrusi. Jmeno plati jen na tomto PC
+  identify (blink)      ktera deska je aktivni? blika jeji LED, micro:bit ukaze srdicko
+                        a jmeno desky (nebo port); program se zastavi a pak spusti znovu
   minify [off|simple|full|max]  zmenseni .py souboru pri nahravani (setri misto na micro:bitu)
   minify keep <jmena>   jmena, ktera se pri zmenseni nikdy neprejmenuji (unkeep = odebrat)
   minify exclude <soubory>  soubory, ktere se nezmensuji (include = vratit)
@@ -5272,7 +5650,13 @@ Stejne prikazy jako mpy:
                         (bez desky; --file=last = nejnovejsi soubor v data/)
   excel [soubor]        ulozene mereni pro cesky Excel: soubor_excel.csv se strednikem
                         a desetinnou carkou (bez jmena: nejnovejsi v data/)
-  select [disk|auto]    zvoli aktivni desku (nebo interaktivni vyber)
+  select [disk|jmeno|auto]  zvoli aktivni desku (nebo interaktivni vyber); podle jmena
+                        se deska najde i po zmene disku nebo portu
+  name [jmeno]          pojmenuje aktivni desku (napr. Robot1); bez jmena ukaze jmena,
+                        --clear jmeno zrusi. Jmeno plati jen na tomto PC
+  identify (blink)      ktera deska je aktivni? blika jeji LED, Pico:ed navic displej
+                        a projede na nem jmeno desky (nebo port); program se zastavi
+                        a pak spusti znovu
   minify [off|simple|full]  zmenseni .py souboru pri zapisu na desku
   minify keep <jmena>   jmena, ktera se pri zmenseni nikdy neprejmenuji (unkeep = odebrat)
   minify exclude <soubory>  soubory, ktere se nezmensuji (include = vratit)
@@ -5336,6 +5720,9 @@ CPY_COMMANDS = {
     "bootloader": (cp_bootloader, set()),
     "flash": (cp_flash, set()),
     "select": (cp_select, set()),
+    "name": (cp_name, {"clear"}),
+    "identify": (cp_identify, set()),
+    "blink": (cp_identify, set()),
     "minify": (cp_minify, set()),
     "files": (cp_files, set()),
     "sim": (cp_sim, set()),
@@ -5357,6 +5744,9 @@ MPY_COMMANDS = {
     "excel": (mp_excel, set()),
     "monitor": (mp_monitor, {"restart", "save", "no-save"}),
     "select": (mp_select, set()),
+    "name": (mp_name, {"clear"}),
+    "identify": (mp_identify, set()),
+    "blink": (mp_identify, set()),
     "minify": (mp_minify, set()),
     "files": (mp_files, set()),
     "sim": (mp_sim, {"picoed", "pico", "microbit"}),

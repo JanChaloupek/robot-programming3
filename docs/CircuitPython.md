@@ -197,7 +197,8 @@ cpy list
 # 6. Smazání všech souborů z desky (s potvrzením; --format = přeformátování disku)
 cpy wipe
 
-# 7. Diagnostika: disk, verze firmwaru, verze desky Pico:ed (v1 / v2), port, test REPL, nouzový režim
+# 7. Diagnostika: disk (i jestli jde zapisovat), verze firmwaru, verze desky Pico:ed (v1 / v2),
+#    port, test REPL, nouzový režim. Disk jen pro čtení: sama jednou zkusí restartovat desku
 cpy check
 
 # 8. Kompletní příprava desky (Wipe -> Upload -> List)
@@ -213,8 +214,16 @@ cpy plot
 # 11. Jaké desky jsou připojené (CircuitPython i MicroPython)
 cpy devices
 
-# 12. Výběr desky, když je připojeno víc desek (F:, COM5, nebo auto = zrušit)
+# 12. Výběr desky, když je připojeno víc desek (F:, COM5, jméno desky, nebo auto = zrušit)
 cpy select
+
+# 12b. Pojmenování aktivní desky (bez jména ukáže jména, --clear jméno zruší);
+#      pak ji vyberete jménem: cpy select Robot1 - najde se i po změně disku nebo portu
+cpy name Robot1
+
+# 12c. Která deska je aktivní? Bliká její LED, Pico:ed navíc displej a projede na něm
+#      jméno desky (nebo port). Program se zastaví a pak spustí znovu. Zkratka: cpy blink
+cpy identify
 
 # 13. Zmenšení .py souborů při zápisu na desku (off / simple / full) - obvykle není potřeba
 #     (cpy minify exclude robot.py = tento soubor nezmenšovat)
@@ -237,7 +246,7 @@ cpy files
 | `cpy flash <soubor.uf2>` | nahraje firmware do desky |
 
 Volby:
-- `--port COMx` a `--drive F:` – když je připojeno víc desek (jinak se najdou samy); natrvalo desku vyberete příkazem `cpy select` nebo kliknutím v panelu,
+- `--port COMx` a `--drive F:` – když je připojeno víc desek (jinak se najdou samy); natrvalo desku vyberete příkazem `cpy select` (i podle jména z `cpy name`) nebo kliknutím v panelu; kterou máte vybranou, ukáže `cpy identify`,
 - `-y` / `--yes` – bez potvrzovací otázky (pro `wipe`, `setup`, `flash`),
 - `--watch` – u `upload`, `main`, `wipe`, `setup`: po zápisu poslouchá sériový port (nic do něj neposílá) a ukáže, jestli se program spustil a co vypsal. Vyžaduje odpojený Serial Monitor.
 - `--stop` – u `upload`, `main`, `wipe`, `setup`: program se před zápisem přes sériový port zastaví a pak jednou spustí. Hodí se, když nahráváte hodně souborů nebo velké knihovny, nebo když program vypnul autoreload.
@@ -325,7 +334,7 @@ Složka **`pc/_stubs`** spolu s `pyrightconfig.json` v kořeni projektu zajišť
 | Problém | Příčina | Řešení |
 |---|---|---|
 | **Disk CIRCUITPY se po zapojení neobjeví** | 1. Použit pouze nabíjecí kabel bez datových linek.<br>2. Na desce je nahrán MicroPython místo CircuitPythonu. | 1. Použijte kvalitní datový kabel.<br>2. Přepněte desku Pico:ed do režimu BOOTSEL a nahrajte firmware CircuitPythonu (`.uf2` pro Pico:ed). |
-| **Zápis skončí chybou `Permission denied` (`Errno 13`), disk je jen pro čtení** | Deska ohlásila disk jako chráněný proti zápisu (občas po náhlém odpojení nebo přepětí), nebo ho zamyká `boot.py` se `storage.remount(...)`. | `Ctrl+S` a `cpy upload` nejdřív samy zkusí jednou restartovat desku (výpis `restart:`). Když to nejde nebo nepomůže:<br>1. `.\cpy reset --hard` – restart celé desky, disk se znovu připojí a bývá zase zapisovatelný (zavřete předtím Serial Monitor).<br>2. Nepomůže-li: odpojte USB kabel, vypněte a zapněte napájení robota a kabel zapojte zpět.<br>3. Zkontrolujte `boot.py`. |
+| **Zápis skončí chybou `Permission denied` (`Errno 13`), disk je jen pro čtení** | Deska ohlásila disk jako chráněný proti zápisu (občas po náhlém odpojení nebo přepětí), nebo ho zamyká `boot.py` se `storage.remount(...)`. | `Ctrl+S`, `cpy upload` i `cpy check` nejdřív samy zkusí jednou restartovat desku (výpis `restart:`). `cpy check` disk jen pro čtení pozná i bez pokusu o zápis. Když restart nejde nebo nepomůže:<br>1. `.\cpy reset --hard` – restart celé desky, disk se znovu připojí a bývá zase zapisovatelný (zavřete předtím Serial Monitor).<br>2. Nepomůže-li: odpojte USB kabel, vypněte a zapněte napájení robota a kabel zapojte zpět.<br>3. Zkontrolujte `boot.py`. |
 | **Deska bliká červeně / žlutě (Safe Mode)** | Kritická chyba hardware nebo odpojení USB kabelu během zápisu. | Otevřete soubor `boot_out.txt` na disku `CIRCUITPY`, kde je zapsán důvod pádu. Opravte chybu v `code.py` a stiskněte tlačítko RESET. |
 | **Kód se neustále restartuje ve smyčce** | Ve VS Code je zapnuté automatické ukládání s příliš krátkým intervalem. | Vypněte v nastavení VS Code volbu `files.autoSave` a ukládejte kód manuálně klávesami `Ctrl+S`. |
 | **`NameError: name '\ufeff' is not defined` na 1. řádku** | Soubor je uložený jako „UTF-8 with BOM“ (neviditelná značka na začátku, přidává ji např. Poznámkový blok). | `cpy` značku při kopírování odstraní sám a upozorní na to. Natrvalo: ve VS Code klikněte vpravo dole na `UTF-8 with BOM` → `Save with Encoding` → `UTF-8`. |

@@ -164,7 +164,7 @@ Pro rychlé ladění a skriptování je v terminálu VS Code (`Ctrl+~`) k dispoz
 - **Linux a macOS:** `./mpy.sh <příkaz>`
 - **Kdekoliv:** `python .vscode/deska.py mpy <příkaz>` (takhle příkazy volá panel)
 
-Deska se najde sama. Když je jich připojeno víc, vyberete ji natrvalo příkazem `mpy select` (bez parametru nabídne seznam) nebo kliknutím v panelu; jen pro jeden příkaz volbou `--port COMx`.
+Deska se najde sama. Když je jich připojeno víc, vyberete ji natrvalo příkazem `mpy select` (bez parametru nabídne seznam) nebo kliknutím v panelu; jen pro jeden příkaz volbou `--port COMx`. Desku si můžete pojmenovat (`mpy name Robot1`) a vybírat jménem (`mpy select Robot1`) – najde se i po změně portu. Kterou desku máte vybranou, ukáže `mpy identify`: Pico zabliká LED, micro:bit ukáže srdíčko a jméno desky.
 
 **Podrobný výpis:** příkazy, které spouštějí tlačítka panelu (`upload`, `main`, `reset`, `repl`, `wipe`), vypisují očíslované kroky – co se nahrává, která deska a jestli odpovídá, co dělá `mpremote`, kolik souborů se nahrálo a kolik bylo beze změny, první výstup programu po spuštění. Když se něco nepovede, poslední řádek řekne, ve kterém kroku a co s tím:
 
@@ -223,8 +223,16 @@ mpy monitor
 # 11. Jaké desky jsou připojené (MicroPython i CircuitPython)
 mpy devices
 
-# 12. Výběr desky, když je připojeno víc desek (COM4, nebo auto = zrušit)
+# 12. Výběr desky, když je připojeno víc desek (COM4, jméno desky, nebo auto = zrušit)
 mpy select
+
+# 12b. Pojmenování aktivní desky (bez jména ukáže jména, --clear jméno zruší);
+#      pak ji vyberete jménem: mpy select Robot1 - najde se i po změně portu
+mpy name Robot1
+
+# 12c. Která deska je aktivní? Pico zabliká LED, micro:bit ukáže srdíčko a jméno desky
+#      (nebo port). Program se zastaví a pak spustí znovu. Zkratka: mpy blink
+mpy identify
 
 # 13. Zmenšení souborů při nahrávání (off / simple / full / max) - šetří místo na micro:bitu
 #     (minify exclude lib/robot.py = tento soubor nezmenšovat; podrobně viz MicroBit.md)

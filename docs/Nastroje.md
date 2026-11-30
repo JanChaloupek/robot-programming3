@@ -90,13 +90,31 @@ Bez dalšího nastavení se použije první nalezená deska. Jinou vyberete tře
 
 | Jak | Příklad | Platí |
 |---|---|---|
-| příkaz `select` | `mpy select COM4`, `cpy select F:` nebo `cpy select COM5`; bez parametru nabídne očíslovaný seznam | natrvalo, dokud nenapíšete `select auto` |
+| příkaz `select` | `mpy select COM4`, `cpy select F:`, `cpy select COM5` nebo jménem `cpy select Robot1`; bez parametru nabídne očíslovaný seznam | natrvalo, dokud nenapíšete `select auto` |
 | kliknutí na desku v panelu | panel na pozadí zavolá `deska.py mpy select COM4` / `cpy select COM5` | natrvalo; dalším kliknutím na vybranou desku se volba zruší |
 | volba příkazu | `--port COMx`, u CircuitPythonu i `--drive F:` | jen pro tento příkaz, má přednost před uloženým výběrem |
 
 Uložená volba je v souboru `.vscode/.active_device.json` (je v `.gitignore` – každý počítač má svou). U CircuitPythonu stačí uložit disk, nebo port: druhou část `cpy` dohledá podle UID (panel ukládá port). Když uložená deska není připojená, použije se zase první nalezená.
 
 `devices` u ručně vybrané desky vypíše `[vybrana rucne]`, a když je desek víc, u té, která se použije bez výběru, `[vychozi aktivni]`. V `devices --json` má každá deska pole `active` (s touto deskou se pracuje) a `selected` (vybraná ručně) – podle nich panel kreslí ● a ○.
+
+### Jména desek a `identify`
+
+`cpy name Robot1` / `mpy name Robot1` uloží jméno k **UID** aktivní desky do `jmena_desek.json` u uživatele (vedle `hw_desek.json`; `NAMES_FILE`). UID je i sériové číslo USB portu, takže jméno platí pro CircuitPython i MicroPython, po `wipe` i po přehrání firmwaru – ale jen na tomto PC. Bez jména příkaz vypíše jméno aktivní desky a všechny pojmenované desky (připojené označí), `--clear` jméno zruší. Kontroly (`check_board_name`): nejvýš 24 znaků, písmena (i s diakritikou), číslice, mezera, `.`, `-`, `_`; jméno nesmí vypadat jako port nebo disk (`COM5`, `F:`) ani jako `auto`; jedno jméno může mít jen jedna deska.
+
+Jméno se ukazuje v `devices` (na začátku řádku), v nabídce `select` a v panelu: v `devices --json` je na začátku pole `name` („Robot1 - ELECFREAKS PICO:ED…“, panel se proto měnit nemusí) a zvlášť v polích `label` a `uid`.
+
+`select Robot1` uloží do `.active_device.json` **jméno**, ne disk ani port. `load_active_target` ho při každém příkazu převede na aktuální disk nebo port desky s tímto UID (`resolve_board_name`), takže výběr platí i po přepojení do jiného USB. Když deska připojená není, použije se zase první nalezená. Přejmenování výběr upraví, zrušení jména zruší i výběr podle něj.
+
+`cpy identify` / `mpy identify` (zkratka `blink`) ukáže, se kterou deskou nástroj pracuje: zastaví program (`Ctrl+C`), v raw REPL pustí krátký kód (`CP_IDENTIFY_SNIPPET`, `MP_IDENTIFY_SNIPPET`) a nakonec program měkkým restartem spustí znovu.
+
+| Deska | Co udělá |
+|---|---|
+| Pico:ed v1 / v2 (CircuitPython) | bliká LED (`board.LED`, GP25) a celý displej, po displeji projede jméno desky nebo port (`picoed.display.scroll`; knihovna `picoed` je ve firmwaru) |
+| Pico, Pico W, Pico 2 W | bliká LED (`board.LED`, v MicroPythonu `Pin("LED")`, jinak GP25) |
+| micro:bit | LED nemá: střídá velké a malé srdíčko a pak napíše jméno desky nebo port |
+
+Text pro displej je bez diakritiky (`display_text`), protože písmo displeje ji nemá. Na disk se nic nezapisuje. Ověřeno 30. 11. 2026 na Pico:ed v2, Pico 2 W, Pico (MicroPython) a micro:bit.
 
 ---
 
@@ -134,6 +152,8 @@ Deska občas ohlásí disk `CIRCUITPY` jako chráněný proti zápisu (Windows: 
 - ne když je sériový port obsazený (Serial Monitor, REPL, `--watch`, `--stop`).
 
 Když restart nepomůže, rady začnou „automatický restart desky nepomohl“ a pokračují odpojením napájení.
+
+`cpy check` disk jen pro čtení pozná **bez pokusu o zápis** (`drive_read_only`): na Windows podle příznaku svazku `FILE_READ_ONLY_VOLUME` z `GetVolumeInformationW`, na Linuxu a macOS podle `statvfs` (`ST_RDONLY`). Pak zkusí stejný automatický restart se stejnými pojistkami (`cp_check_writable`) a ohlásí buď „po restartu desky je disk zase zapisovatelný“, nebo chybu s radami. Když disk zamyká `boot.py` se `storage.remount`, poradí jen smazat `boot.py` (z REPL: `import os; os.remove('/boot.py')`) – restart by nepomohl.
 
 ## 4. Sériová konzole: REPL a raw REPL
 
@@ -433,14 +453,17 @@ Testy všech příkazů CLI jsou v **`.vscode/tests/test_deska.py`** – ve slo�
 .venv\Scripts\python .vscode\tests\test_deska.py --hw               # + jedna deska z kazde platformy
 .venv\Scripts\python .vscode\tests\test_deska.py --hw --all-boards  # + vsechny pripojene desky
 .venv\Scripts\python .vscode\tests\test_deska.py --hw --only microbit
+.venv\Scripts\python .vscode\tests\test_deska.py --hw --only cpy --board K:   # jen tato deska (disk, port nebo jmeno)
 .venv\Scripts\python .vscode\tests\test_deska.py --only unit         # jen unit testy (pod 1 s)
 ```
+
+Volba `--board` se hodí, když je připojeno víc desek a některá má zůstat beze změny (např. s rozpracovaným programem): testy se pustí jen na vyjmenovaných deskách.
 
 - **Unit testy** (`.vscode/tests/test_deska_unit.py`, standardní `unittest`) volají přímo čisté funkce bez spouštění CLI: masky a pravidla `upload.toml` (`mask_match`, `upload_check`, `upload_dir_check`, `load_upload_rules`, pořadí v `project_walk`, kolize v `board_layout`), zmenšení (`minify_source`, `board_bytes`, `minify_keep`, `minify_exclude`), sloučení programu pro `mpy minify max` (`mp_merge_program`, `mp_max_unused`), profil desky podle USB (`mp_profile`), data grafu `plot` (`parse_values`, `SeriesBuffer` a `PlotReader` – řádky rozdělené mezi dvě čtení ze sériové linky, sekvence terminálu, text mezi čísly; volby `--x`, `--y`, `--y2`, `--split` v `plot_x_col`, `plot_y_cols`, `plot_options`; jména hodnot z řádku `#plot:` v `parse_names`, `plot_label`; kreslení `PlotView` s matplotlib bez okna (backend Agg): jedna osa, pravá osa `--y2`, panely `--split`, popisky, křivka přibylá za běhu), soubory pro pokrytí kódu (`pc_coverage_files`) a otevírání prohlížeče (`pc_open_browser`). Samotné okno grafu a sériovou linku ověřují jen testy s deskou (`plot --seconds=3`: port, knihovna, bez pádu). Každý test má vlastní dočasný projekt; bez jiného nastavení platí `upload.toml` šablony, takže se zároveň ověřují skutečná pravidla. `test_deska.py` je pouští jako první část; samostatně i `.venv\Scripts\python .vscode\tests\test_deska_unit.py -v`.
 - Test si v dočasné složce vytvoří zkušební projekt: `deska.py` a `upload.toml` z šablony a vygenerované programy a knihovny ve všech složkách (`lib/`, `lib_cpy/`, `lib_mpy/` i balíček). Programy jen vypisují značky přes `print()` – nepotřebují žádný hardware kromě samotné desky.
 - **Bez desky:** nápověda, chybné příkazy a volby, `devices`, `files` pro všechny desky (přesný seznam souborů a cest na desce), chyby v `upload.toml`, kolize jmen, `minify`, `select`, `vscode`, `sim`, `test` a zápis na falešný disk CIRCUITPY (složka na PC): `upload`, `save`, `main`, `wipe`, `setup`, konflikt z gitu.
 - **`--hw`:** na každé testované desce se **nejdřív zazálohuje celý obsah**, pak se projdou příkazy včetně zápisu, `wipe` a `setup`, a nakonec se obsah vrátí a ověří porovnáním obsahu souborů. `reset --hard` běží až po obnově – deska se při něm odpojí z USB a kdyby ji Windows znovu nerozpoznal, má aspoň svůj obsah.
-- **Zamčený disk (jen CircuitPython):** test disk zamkne souborem `boot.py` se `storage.remount`. Jednou tak, že zámek po restartu pomine (`boot.py` se hned sám smaže) – automatický restart v `cpy save` i `cpy upload` musí zápis dokončit. Podruhé natrvalo – restart nepomůže, rady musí vést k odpojení napájení a druhý pokus do 3 minut restart neopakuje. Nakonec `boot.py` smaže přes REPL a desku restartuje.
+- **Zamčený disk (jen CircuitPython):** test disk zamkne souborem `boot.py` se `storage.remount`. Jednou tak, že zámek po restartu pomine (`boot.py` se hned sám smaže) – automatický restart v `cpy save`, `cpy upload` i `cpy check` musí disk odemknout. Podruhé natrvalo – restart nepomůže, `cpy check` skončí chybou s radami, rady `cpy save` musí vést k odpojení napájení a druhý pokus do 3 minut restart neopakuje. Nakonec `boot.py` smaže přes REPL a desku restartuje.
 - **Netestuje se** záměrně: `cpy bootloader` a `cpy flash` (mění firmware), `cpy wipe --format`, `cpy open` (otevře okno) a `cpy lib` (potřebuje circup a internet; ověří se jen hláška, když circup chybí).
 
 ## 12. Na čem bylo ověřeno
