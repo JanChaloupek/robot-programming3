@@ -216,7 +216,8 @@ mpy reset
 mpy plot
 
 # 10b. Jen sledování výstupů print() bez zásahu do desky (konec Ctrl+C;
-#      --restart = program nejdřív spustí znovu)
+#      --restart = program nejdřív spustí znovu); výstup se ukládá do
+#      data/monitor_<datum>_<čas>.txt (--no-save = neukládat), graf z něj: mpy plot --file=last
 mpy monitor
 
 # 11. Jaké desky jsou připojené (MicroPython i CircuitPython)

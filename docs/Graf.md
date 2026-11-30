@@ -318,7 +318,8 @@ cas [s],PWM,rychlost [m/s]
 | `.\cpy plot --save=rozjezd` | uloží do `data/rozjezd.csv` (když už existuje, do `rozjezd_2.csv`) |
 | `.\cpy plot --no-save` | nic neukládá |
 | `.\cpy plot --file=data/rozjezd.csv` | nakreslí **uložené** měření, deska není potřeba; funguje s `--x`, `--y`, `--y2`, `--split` |
-| `.\cpy plot --file=last` | nakreslí nejnovější uložené měření |
+| `.\cpy plot --file=last` | nakreslí nejnovější soubor v `data/` (měření grafu `.csv` nebo záznam monitoru `.txt`) |
+| `.\cpy plot --file=data/monitor_….txt` | nakreslí čísla ze **záznamu monitoru** (viz níže) |
 | `.\cpy excel` | nejnovější měření pro český Excel (`…_excel.csv`) |
 | `.\cpy excel data/rozjezd.csv` | totéž pro vybraný soubor |
 | `.\cpy excel docs/priklady/graf_motor_rozjezd.csv` | ukázka z kapitoly 8 pro Excel (vznikne vedle ní) |
@@ -329,7 +330,16 @@ cas [s],PWM,rychlost [m/s]
 2. v **kořeni projektu**,
 3. ve složce **`data/`**.
 
-Použije se první nalezený soubor. Přípona `.csv` se může vynechat a celá cesta (`C:\...\mereni.csv`) se bere přímo. Proto stačí `--file=rozjezd` pro `data/rozjezd.csv`, kdežto ukázky se zadávají i se složkou (`--file=docs/priklady/...`). Bez jména (`excel`) nebo s `--file=last` se bere nejnovější soubor ve složce `data/`, ukázky v `docs/` nikdy.
+Použije se první nalezený soubor. Přípona `.csv` (u `plot --file` i `.txt`) se může vynechat a celá cesta (`C:\...\mereni.csv`) se bere přímo. Proto stačí `--file=rozjezd` pro `data/rozjezd.csv`, kdežto ukázky se zadávají i se složkou (`--file=docs/priklady/...`). S `--file=last` se bere nejnovější soubor `.csv` nebo `.txt` ve složce `data/`, `excel` bez jména bere nejnovější `.csv`; ukázky v `docs/` nikdy.
+
+**Záznam monitoru (`.txt`):** `.\cpy monitor` (i `.\mpy monitor`) ukládá všechno, co deska vypíše, do `data/monitor_<datum>_<čas>.txt` (`--save=jmeno`, `--no-save` stejně jako u grafu). Monitor nekreslí okno, takže se hodí na delší jízdu nebo když program vypisuje text i čísla dohromady. Graf si pak nakreslíte ze záznamu:
+
+```powershell
+.\cpy monitor                                   # jizda; konec Ctrl+C
+.\cpy plot --file=last --y2=3                   # graf z prave ulozeneho zaznamu
+```
+
+Záznam se čte **stejně jako živá data**: text (`Konec mereni`, chybové hlášky) se přeskočí, `#plot:` nastaví jména, fungují všechny volby grafu. Když se během záznamu jména `#plot:` změní, platí pro celý graf ta poslední. Pro Excel ze záznamu tabulku nevyrobíte (`excel` převádí jen `.csv`); když chcete tabulku, měřte grafem.
 
 **Excel:** česky nastavený Excel čeká středník a desetinnou čárku, takže původní soubor dvojklikem otevře špatně (čísla v jednom sloupci). `.\cpy excel` vedle něj vytvoří `…_excel.csv` se středníkem a desetinnou čárkou, který se dvojklikem otevře správně. Původní soubor zůstává; čte ho `plot --file`, Python i tabulkové programy s anglickým formátem čísel.
 
@@ -389,4 +399,6 @@ ukladani: vzdy do data/graf_<datum>_<cas>.csv
 .\cpy plot --save=rozjezd               do data/rozjezd.csv      --no-save   neukladat
 .\cpy plot --file=last                  nakreslit posledni ulozene mereni (bez desky)
 .\cpy excel                             posledni mereni pro cesky Excel (..._excel.csv)
+.\cpy monitor                           vystup bez grafu, uklada data/monitor_<datum>_<cas>.txt
+                                        (konec Ctrl+C); graf z nej: .\cpy plot --file=last
 ```

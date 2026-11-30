@@ -86,7 +86,7 @@ from collections import deque
 from pathlib import Path
 
 SCRIPT_NAME = "deska.py"
-SCRIPT_VERSION = "2.10"
+SCRIPT_VERSION = "2.11"
 SCRIPT_DATE = "2026-11-30"
 
 
@@ -746,6 +746,14 @@ _ESC_RE = re.compile(rb"\x1b[@-Z\\^_]?")
 def strip_title_tail(raw):
     """Radek bez zbytku titulku terminalu (vse do posledniho osireleho ESC \\)."""
     return raw.rpartition(_ST)[2] if _ST in raw else raw
+
+
+def clean_line(raw):
+    """Cely radek ze seriove linky (bytes bez \\n, cele titulky uz odfiltrovane
+    OscFilter) -> text bez ridicich sekvenci a zbytku titulku, jak ho vidi
+    clovek. Pouziva graf i zaznam monitoru."""
+    raw = strip_title_tail(_CSI_RE.sub(b"", raw))
+    return _ESC_RE.sub(b"", raw).decode("utf-8", "replace").rstrip("\r")
 
 
 class OscFilter:
@@ -2046,9 +2054,7 @@ class PlotReader:
             self.pending = b""
         nove = 0
         for raw in rows:
-            raw = strip_title_tail(_CSI_RE.sub(b"", raw))
-            text = _ESC_RE.sub(b"", raw).decode("utf-8", "replace")
-            if self.line(text):
+            if self.line(clean_line(raw)):
                 nove += 1
         if self.saver is not None and rows:
             self.saver.flush()                  # prubezne - data preziji odpojeni desky
@@ -2105,18 +2111,9 @@ class PlotSaver:
             self.names = list(names)
             self.close()            # dalsi radek zacne novy soubor
 
-    def _next_path(self):
-        suffix = self.base.suffix or ".csv"
-        n = 1
-        while True:
-            p = self.base.with_name(self.base.stem + ("" if n == 1 else f"_{n}") + suffix)
-            if not p.exists() and all(p != f for f, _ in self.files):
-                return p
-            n += 1
-
     def row(self, tokens):
         if self._f is None:
-            p = self._next_path()
+            p = unique_path(self.base, [f for f, _ in self.files])
             p.parent.mkdir(parents=True, exist_ok=True)
             self._f = open(p, "w", newline="", encoding="utf-8")
             self._w = csv.writer(self._f, lineterminator="\n")
@@ -2136,6 +2133,63 @@ class PlotSaver:
             self._f = self._w = None
 
 
+class MonitorLog:
+    """Zaznam monitoru: vse, co deska poslala, jako text do souboru (.txt).
+    - radky stejne jako na obrazovce: bez ridicich sekvenci a zbytku titulku
+      (clean_line), konce radku \\n
+    - soubor se zalozi az s prvnimi daty (deska mlci = zadny soubor)
+    - existujici soubor se neprepise (jmeno_2.txt, ...)
+    - zapisuje se prubezne: traceback pred padem desky v souboru zustane."""
+
+    MAX_PENDING = 4096
+
+    def __init__(self, path):
+        self.base = Path(path)
+        self.path = None
+        self.lines = 0
+        self.flt = OscFilter()
+        self.pending = b""
+        self._f = None
+
+    def feed(self, data):
+        rows = (self.pending + self.flt.feed(data)).split(b"\n")
+        self.pending = rows.pop()
+        if len(self.pending) > self.MAX_PENDING:
+            rows.append(self.pending)
+            self.pending = b""
+        for raw in rows:
+            self._write(clean_line(raw))
+        if self._f is not None:
+            self._f.flush()
+
+    def _write(self, text):
+        if self._f is None:
+            self.path = unique_path(self.base)
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self._f = open(self.path, "w", newline="\n", encoding="utf-8")
+        self._f.write(text + "\n")
+        self.lines += 1
+
+    def close(self):
+        if self.pending.strip(b"\r"):                # posledni radek bez konce
+            self._write(clean_line(self.pending))
+        self.pending = b""
+        if self._f is not None:
+            self._f.close()
+            self._f = None
+
+
+def unique_path(base, taken=()):
+    """base, a kdyz uz existuje (nebo je v taken): jmeno_2.pripona, jmeno_3..."""
+    base = Path(base)
+    n = 1
+    while True:
+        p = base.with_name(base.stem + ("" if n == 1 else f"_{n}") + base.suffix)
+        if not p.exists() and p not in taken:
+            return p
+        n += 1
+
+
 def show_path(p):
     """Cesta pro vypis: vuci koreni projektu, kdyz v nem lezi."""
     try:
@@ -2144,38 +2198,53 @@ def show_path(p):
         return str(p)
 
 
-def plot_save_path(opts):
-    """Kam ulozit hodnoty grafu: --no-save = nikam (None), --save=jmeno
-    (bez slozky do data/, pripona .csv se doplni), jinak
-    data/graf_<datum>_<cas>.csv."""
+def save_path(opts, prefix, suffix):
+    """Kam ukladat (plot: prefix 'graf', .csv; monitor: 'monitor', .txt):
+    --no-save = nikam (None), --save=jmeno (bez slozky do data/, pripona se
+    doplni), jinak data/<prefix>_<datum>_<cas><pripona>."""
     if opts.has("no-save"):
         if opts.has("save"):
             raise CpyError("Volby --save a --no-save nejdou spolu.")
         return None
     v = opts.flags.get("save")
     if v is True:
-        raise CpyError("Volba --save potrebuje jmeno souboru, napr. --save=rozjezd (ulozi data/rozjezd.csv).")
+        raise CpyError(f"Volba --save potrebuje jmeno souboru, napr. --save=rozjezd (ulozi data/rozjezd{suffix}).")
     if not v:
-        return PLOT_DATA_DIR / time.strftime("graf_%Y-%m-%d_%H-%M-%S.csv")
+        return PLOT_DATA_DIR / time.strftime(f"{prefix}_%Y-%m-%d_%H-%M-%S{suffix}")
     p = Path(v)
-    if p.suffix.lower() != ".csv":
-        p = p.with_name(p.name + ".csv")
+    if p.suffix.lower() != suffix:
+        p = p.with_name(p.name + suffix)
     if not p.is_absolute():
         p = PLOT_DATA_DIR / p if len(p.parts) == 1 else PROJECT / p
     return p
 
 
-def find_plot_file(name=None):
+def plot_save_path(opts):
+    """Kam ulozit hodnoty grafu: data/graf_<datum>_<cas>.csv (--save, --no-save)."""
+    return save_path(opts, "graf", ".csv")
+
+
+def monitor_save_path(opts):
+    """Kam ulozit zaznam monitoru: data/monitor_<datum>_<cas>.txt (--save, --no-save)."""
+    return save_path(opts, "monitor", ".txt")
+
+
+PLOT_FILE_KINDS = (".csv", ".txt")      # mereni grafu, zaznam monitoru
+
+
+def find_plot_file(name=None, kinds=PLOT_FILE_KINDS):
     """Ulozene mereni: jmeno, cesta (vuci aktualni slozce, koreni projektu
-    nebo data/; .csv se muze vynechat), bez jmena nejnovejsi soubor v data/."""
+    nebo data/; pripona se muze vynechat), bez jmena nejnovejsi soubor
+    v data/ (s priponou z kinds, bez souboru pro Excel)."""
     if not name:
-        files = [p for p in PLOT_DATA_DIR.glob("*.csv") if not p.stem.endswith(EXCEL_SUFFIX)]
+        files = [p for k in kinds for p in PLOT_DATA_DIR.glob("*" + k) if not p.stem.endswith(EXCEL_SUFFIX)]
         if not files:
-            raise CpyError(f"Ve slozce {show_path(PLOT_DATA_DIR)}/ neni zadne ulozene mereni "
-                           "(uklada ho cpy plot / mpy plot).")
+            co = "mereni grafu (.csv) ani zaznam monitoru (.txt)" if ".txt" in kinds else "mereni grafu (.csv)"
+            raise CpyError(f"Ve slozce {show_path(PLOT_DATA_DIR)}/ neni zadne {co} "
+                           "- uklada je plot" + (" a monitor." if ".txt" in kinds else "."))
         return max(files, key=lambda p: p.stat().st_mtime)
     p = Path(name)
-    names = [p] if p.suffix.lower() == ".csv" else [p.with_name(p.name + ".csv"), p]
+    names = [p] if p.suffix.lower() in kinds else [p.with_name(p.name + k) for k in kinds] + [p]
     for n in names:
         for c in ([n] if n.is_absolute() else [Path.cwd() / n, PROJECT / n, PLOT_DATA_DIR / n]):
             if c.is_file():
@@ -2185,8 +2254,21 @@ def find_plot_file(name=None):
 
 
 def load_plot_file(reader, path):
-    """Nacte ulozene mereni (CSV z plot) do PlotReader. Vraci pocet radku cisel.
-    Prvni radek je hlavicka se jmeny, kdyz to nejsou cisla."""
+    """Nacte ulozene mereni do PlotReader. Vraci pocet radku cisel.
+    - .csv (z plot): prvni radek je hlavicka se jmeny, kdyz to nejsou cisla
+    - jinak (zaznam monitoru .txt, i jiny textovy vypis): kazdy radek stejne
+      jako ze seriove linky - text se preskoci, '#plot:' nastavi jmena."""
+    if Path(path).suffix.lower() != ".csv":
+        data = _OSC_RE.sub(b"", Path(path).read_bytes())
+        if data.startswith(b"\xef\xbb\xbf"):
+            data = data[3:]
+        count = 0
+        for raw in data.split(b"\n"):
+            text = clean_line(raw)
+            if parse_tokens(text):
+                count += 1
+            reader.line(text)
+        return count
     with open(path, newline="", encoding="utf-8-sig") as f:
         rows = [r for r in csv.reader(f) if any(c.strip() for c in r)]
     if rows and len(rows[0]) == 1 and ";" in rows[0][0]:
@@ -2239,7 +2321,10 @@ def csv_to_excel(src):
 
 def plot_excel(opts):
     """cpy/mpy excel [soubor]: ulozene mereni pro cesky Excel (bez desky)."""
-    src = find_plot_file(opts.args[0] if opts.args else None)
+    src = find_plot_file(opts.args[0] if opts.args else None, kinds=(".csv",))
+    if src.suffix.lower() != ".csv":
+        raise CpyError(f"{show_path(src)}: excel prevadi jen mereni grafu (.csv). Zaznam monitoru (.txt) "
+                       "nakreslis prikazem plot --file=... (tabulku pro Excel ulozi plot behem mereni).")
     dst, count = csv_to_excel(src)
     say(f"Mereni:  {show_path(src)}")
     say(f"Excel:   {show_path(dst)}  ({count} radku, strednik, desetinna carka)", "done")
@@ -2252,7 +2337,8 @@ def plot_file_option(opts):
         return None
     if opts.flags["file"] is True:
         raise CpyError("Volba --file potrebuje jmeno souboru, napr. --file=data/graf_2026-11-30_12-00-00.csv "
-                       "(--file=last = nejnovejsi mereni v data/).")
+                       "nebo zaznam monitoru --file=data/monitor_2026-11-30_12-00-00.txt "
+                       "(--file=last = nejnovejsi soubor v data/).")
     if opts.has("save") or opts.has("no-save"):
         raise CpyError("Volba --file jen kresli ulozene mereni, nic neuklada - --save / --no-save nepatri k ni.")
     v = opts.flags["file"]
@@ -3188,34 +3274,71 @@ def cp_repl(board, opts):
 
 def cp_monitor(board, opts):
     """cpy monitor: jen cte a vypisuje vystup desky (nic neposila)."""
-    monitor_port(board.port, opts.has("restart"))
+    save = monitor_save_path(opts)                 # chybna volba driv, nez se hleda deska
+    monitor_port(board.port, opts.has("restart"), save, tool="cpy")
 
 
-def monitor_port(port, restart=False):
+def monitor_port(port, restart=False, save=None, tool="cpy"):
     """cpy/mpy monitor: jen cte a vypisuje vystup desky (nic neposila).
     restart: nejdriv Ctrl+C a mekky restart Ctrl+D - program bezi od zacatku
-    (CircuitPython spusti code.py, MicroPython main.py)."""
-    with Repl(port) as repl:
-        say(f"Pouzivam port: {col(repl.port, 'info')}")
-        if restart:
-            repl.interrupt()
-            repl.soft_reload()
-            say("Program na desce spusten znovu.", "info")
-        say("Sleduji vystup desky (nic neposilam). Konec: Ctrl+C", "info")
-        line()
-        flt = OscFilter()
-        write_raw(flt.feed(repl._take()))
-        try:
-            while True:
-                try:
-                    data = repl.ser.read(repl.ser.in_waiting or 1)
-                except Exception as e:          # noqa: BLE001
-                    raise CpyError(f"Spojeni s deskou bylo preruseno: {e}")
+    (CircuitPython spusti code.py, MicroPython main.py).
+    save: cesta zaznamu (MonitorLog, .txt), None = neukladat."""
+    log = MonitorLog(save) if save is not None else None
+    try:
+        with Repl(port) as repl:
+            say(f"Pouzivam port: {col(repl.port, 'info')}")
+            if restart:
+                repl.interrupt()
+                repl.soft_reload()
+                say("Program na desce spusten znovu.", "info")
+            if log is not None:
+                say(f"Ukladam vystup do {show_path(log.base)} "
+                    "(jine jmeno: --save=jmeno, neukladat: --no-save).", "info")
+            say("Sleduji vystup desky (nic neposilam). Konec: Ctrl+C", "info")
+            line()
+            flt = OscFilter()
+
+            def show(data):
                 write_raw(flt.feed(data))
-        except KeyboardInterrupt:
+                if log is not None:
+                    log.feed(data)
+
+            show(repl._take())
+            # Ctrl+C jako klavesa (jako u REPL): signal by dostal i cmd.exe, ve kterem
+            # bezi cpy.cmd / mpy.cmd, a po konci by se ptal 'Terminate batch job (Y/N)?'
+            try:
+                with ctrl_c_as_key():
+                    while not monitor_stop_key():
+                        try:
+                            data = repl.ser.read(repl.ser.in_waiting or 1)      # timeout 0.05 s
+                        except Exception as e:          # noqa: BLE001
+                            raise CpyError(f"Spojeni s deskou bylo preruseno: {e}")
+                        show(data)
+            except KeyboardInterrupt:                   # Linux, macOS (a Windows bez konzole)
+                pass
             say()
             line()
             say("Sledovani ukonceno.", "done")
+    finally:                                            # i pri odpojeni desky - zaznam zustane
+        if log is not None:
+            log.close()
+            if log.path is not None:
+                say(f"Ulozeno: {show_path(log.path)} ({log.lines} radku). "
+                    f"Graf z nej: .\\{tool} plot --file={show_path(log.path)}", "done")
+            else:
+                say("Nic se neulozilo - deska nic neposlala.", "info")
+
+
+def monitor_stop_key():
+    """Windows: byl stisknut Ctrl+C (nebo Ctrl+] jako v REPL)? Jine klavesy se
+    zahodi - monitor do desky nic neposila. Jinde konci signal (KeyboardInterrupt)."""
+    if not IS_WIN:
+        return False
+    import msvcrt
+    while msvcrt.kbhit():
+        if msvcrt.getwch() in ("\x03", "\x1d"):
+            return True
+    return False
 
 
 def cp_list(board, opts):
@@ -4761,7 +4884,8 @@ def mp_excel(opts):
 def mp_monitor(opts):
     """mpy monitor [--restart]: jen cte a vypisuje vystup desky (nic neposila).
     Stejne jako cpy monitor - cte port pres pyserial (mpremote takovy rezim nema)."""
-    monitor_port(mp_find_port(opts), opts.has("restart"))
+    save = monitor_save_path(opts)                 # chybna volba driv, nez se hleda deska
+    monitor_port(mp_find_port(opts), opts.has("restart"), save, tool="mpy")
 
 
 def mp_select(opts):
@@ -5066,7 +5190,9 @@ HELP_MPY = """Pouziti: mpy <prikaz> [volby]          (v PowerShellu: .\\mpy <pri
   runmain [soubor]      spusti main.py (nebo jiny soubor) z RAM bez zapisu na desku
   repl                  interaktivni konzole Pythonu na desce   (konec: Ctrl+])
   monitor [--restart]   sleduje vystupy print() bez zasahu do desky (konec: Ctrl+C);
-                        --restart = program nejdriv spusti znovu
+                        --restart = program nejdriv spusti znovu. Vystup se uklada
+                        do data/monitor_<datum>_<cas>.txt (--save=jmeno, --no-save);
+                        graf z nej: plot --file=data/monitor_....txt
   list                  stromovy vypis souboru na desce
   check                 diagnostika desky
   wipe                  smaze vsechny soubory na desce (s potvrzenim)
@@ -5084,7 +5210,8 @@ HELP_MPY = """Pouziti: mpy <prikaz> [volby]          (v PowerShellu: .\\mpy <pri
                         Prijate hodnoty se ukladaji do data/graf_<datum>_<cas>.csv:
       --save=jmeno      ulozit do data/jmeno.csv
       --no-save         neukladat
-      --file=soubor     nakreslit ulozene mereni (bez desky; --file=last = nejnovejsi)
+      --file=soubor     nakreslit ulozene mereni .csv nebo zaznam monitoru .txt
+                        (bez desky; --file=last = nejnovejsi soubor v data/)
   excel [soubor]        ulozene mereni pro cesky Excel: soubor_excel.csv se strednikem
                         a desetinnou carkou (bez jmena: nejnovejsi v data/)
   select [port|auto]    zvoli aktivni desku (nebo interaktivni vyber)
@@ -5121,7 +5248,9 @@ Stejne prikazy jako mpy:
   runmain [soubor]      spusti code.py (nebo jiny soubor) z RAM bez zapisu na disk
   repl                  interaktivni konzole Pythonu na desce   (konec: Ctrl+])
   monitor [--restart]   sleduje vystupy print() bez zasahu do desky (konec: Ctrl+C);
-                        --restart = program nejdriv spusti znovu
+                        --restart = program nejdriv spusti znovu. Vystup se uklada
+                        do data/monitor_<datum>_<cas>.txt (--save=jmeno, --no-save);
+                        graf z nej: plot --file=data/monitor_....txt
   list                  stromovy vypis obsahu desky
   check [--no-repl]     diagnostika desky
   wipe [--format]       smaze obsah desky (--format = preformatovani disku)
@@ -5139,7 +5268,8 @@ Stejne prikazy jako mpy:
                         Prijate hodnoty se ukladaji do data/graf_<datum>_<cas>.csv:
       --save=jmeno      ulozit do data/jmeno.csv
       --no-save         neukladat
-      --file=soubor     nakreslit ulozene mereni (bez desky; --file=last = nejnovejsi)
+      --file=soubor     nakreslit ulozene mereni .csv nebo zaznam monitoru .txt
+                        (bez desky; --file=last = nejnovejsi soubor v data/)
   excel [soubor]        ulozene mereni pro cesky Excel: soubor_excel.csv se strednikem
                         a desetinnou carkou (bez jmena: nejnovejsi v data/)
   select [disk|auto]    zvoli aktivni desku (nebo interaktivni vyber)
@@ -5198,7 +5328,7 @@ CPY_COMMANDS = {
     "setup": (cp_setup, {"stop", "watch"}),
     "stop": (cp_stop, {"wait"}),
     "reset": (cp_reset, {"hard"}),
-    "monitor": (cp_monitor, {"restart"}),
+    "monitor": (cp_monitor, {"restart", "save", "no-save"}),
     "plot": (cp_plot, {"seconds", "x", "y", "y2", "split", "save", "no-save", "file"}),
     "excel": (cp_excel, set()),
     "lib": (cp_lib, set()),
@@ -5225,7 +5355,7 @@ MPY_COMMANDS = {
     "reset": (mp_reset, {"hard"}),
     "plot": (mp_plot, {"seconds", "x", "y", "y2", "split", "save", "no-save", "file"}),
     "excel": (mp_excel, set()),
-    "monitor": (mp_monitor, {"restart"}),
+    "monitor": (mp_monitor, {"restart", "save", "no-save"}),
     "select": (mp_select, set()),
     "minify": (mp_minify, set()),
     "files": (mp_files, set()),

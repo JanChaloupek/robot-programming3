@@ -230,7 +230,7 @@ cpy files
 |---|---|
 | `cpy save <soubor>` | zkopíruje jeden soubor – to volá Run on Save po `Ctrl+S` |
 | `cpy stop` | zastaví program (`Ctrl+C`), deska zůstane v REPL; `--wait` nejdřív počká na připojení desky |
-| `cpy monitor` | sleduje výstupy `print()` bez zásahu do desky; `--restart` program nejdřív spustí znovu (pro MicroPython: `mpy monitor`) |
+| `cpy monitor` | sleduje výstupy `print()` bez zásahu do desky (konec `Ctrl+C`); `--restart` program nejdřív spustí znovu. Výstup ukládá do `data/monitor_<datum>_<čas>.txt` (`--save=jméno`, `--no-save`), graf z něj nakreslí `cpy plot --file=last`. Pro MicroPython: `mpy monitor` |
 | `cpy lib install <jméno>` | knihovny z Adafruit Bundle přes nástroj `circup` (viz kapitola 6) |
 | `cpy open` | otevře disk `CIRCUITPY` ve správci souborů |
 | `cpy bootloader` | přepne desku do režimu BOOTSEL (disk `RPI-RP2`) |
