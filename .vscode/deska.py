@@ -733,6 +733,10 @@ def why_no_circuitpy():
 # titulek terminalu. Do vystupu nepatri, proto je filtrujeme.
 _OSC_RE = re.compile(rb"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")    # titulek terminalu
 _CSI_RE = re.compile(rb"\x1b\[[0-9;?]*[A-Za-z]")              # pohyb kurzoru, mazani radku
+# Osirely konec titulku (ESC \ bez ESC ] ... - zacatek se ztratil, videno na
+# Pico:ed s CircuitPython 9.2.7 tesne pred prvnim radkem po stisku tlacitka)
+# a jine samotne ESC: az po _OSC_RE a _CSI_RE, jinak by rozbil cele sekvence.
+_ESC_RE = re.compile(rb"\x1b[@-Z\\^_]?")
 
 
 class OscFilter:
@@ -2020,7 +2024,7 @@ class PlotReader:
             self.pending = b""
         nove = 0
         for raw in rows:
-            text = _CSI_RE.sub(b"", raw).decode("utf-8", "replace")
+            text = _ESC_RE.sub(b"", _CSI_RE.sub(b"", raw)).decode("utf-8", "replace")
             names = parse_names(text)
             if names is not None:
                 if names != self.names:
