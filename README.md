@@ -101,6 +101,15 @@ Kooperativní framework pro stavové automaty umožňuje definovat komplexní au
 Výpis na sériovou linku (`print`) přes USB je operace náročná na čas procesoru. Modul `utils.log` ukládá ladicí zprávy do paměťového bufferu (`log.info()`, `log.debug()`, `log.error()`).
 V superloopu se zprávy dávkově odesílají pomocí `log.flush(max_line=5)`, což eliminuje zadrhávání robota.
 
+**Jízda bez USB kabelu (mapa 2×2 m):** `log.flush()` vypisuje jen tehdy, když má PC otevřený sériový port (`supervisor.runtime.serial_connected`). Bez kabelu zprávy zůstanou v paměti. Na konci jízdy `code.py` volá `log.wait_and_flush()`: robot zastaví, na displeji ukáže **L** a čeká.
+1. Robot **nevypínejte**, jinak se paměť smaže. Pico:ed dál napájí baterie JoyCaru.
+2. Připojte kabel a spusťte `.\cpy monitor` **bez** `--restart`. Restart by program spustil znovu a logy by zmizely.
+3. Logy se vypíšou a monitor je uloží do `data/monitor_<datum>_<čas>.txt`.
+
+Během čekání je vypnutý automatický restart po změně souborů (`supervisor.runtime.autoreload`), aby připojení kabelu program nespustilo znovu. Paměť je omezená (`Log(max_entries=500)`). Když se zaplní, zahodí se nejstarší záznamy a výpis začne řádkem „vynecháno N nejstarších záznamů“.
+
+**Hodnoty pro graf:** `log.header("čas [s], PWM, rychlost [m/s]")` uloží jména hodnot a `log.data(t, pwm, f"{v:.3f}")` jeden řádek čísel. Oba zápisy jsou bez časové značky, takže je `cpy plot` bere jako data. Graf ze záznamu monitoru nakreslí `.\cpy plot --file=last`. S připojeným kabelem kreslí `.\cpy plot` živě.
+
 ---
 
 ## 3. Struktura repozitáře

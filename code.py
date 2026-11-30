@@ -32,7 +32,9 @@ Jak program funguje:
 3. Zahraje uvítací melodii `hello` zcela na pozadí (neblokující HornController).
 4. Sestaví navigační trasu křižovatek (objekt `Commands`) a spustí stavový automat `CrossRoadsSM`.
 5. Běží v neblokující smyčce, dokud student nestiskne tlačítko A (`button_a`).
-6. Při stisku tlačítka A robot bezpečně zastaví.
+6. Při stisku tlačítka A robot bezpečně zastaví a vypíše logy z paměti. Bez USB
+   kabelu (jízda po mapě) ukáže na displeji "L" a čeká: připojte kabel a spusťte
+   `cpy monitor` (bez --restart) - logy se vypíšou a uloží do data/.
 7. V případě neočekávané výjimky bezpečně vypne všechny motory a subsystémy (`emergencyShutdown()`).
 
 Úkoly a experimenty pro studenty:
@@ -154,15 +156,19 @@ def main():
         robot.stop()
         display.drive_mode('s')
         robot.playHonk(tutu)
-        log.flush()
+
+        # Jízda bez USB kabelu: logy čekají v paměti. Robot ukáže "L" a počká,
+        # až se připojí kabel a spustí `.\cpy monitor` (bez --restart), pak je vypíše.
+        # S připojeným PC vypíše hned. robot.update() dohraje znělku.
+        log.wait_and_flush(on_wait=lambda: display.drive_mode('L'), tick=robot.update)
 
     except Exception as e:
         # Bezpečnostní pojistka: při jakékoliv chybě okamžitě nouzově vypneme vše
         log.error(f"POZOR: Došlo k chybě: {e}")
-        log.flush()
         if robot is not None:
             robot.emergencyShutdown()
         display.drive_mode('x')
+        log.wait_and_flush()        # i chybová zpráva počká na kabel
         raise e
 
 
