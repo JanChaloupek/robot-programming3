@@ -86,7 +86,7 @@ from collections import deque
 from pathlib import Path
 
 SCRIPT_NAME = "deska.py"
-SCRIPT_VERSION = "2.14"
+SCRIPT_VERSION = "2.15"
 SCRIPT_DATE = "2026-12-01"
 
 
