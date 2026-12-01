@@ -140,7 +140,13 @@ Ve spodním stavovém řádku jsou s ikonami `CPY Upload` a `CPY REPL` (a jejich
 
 Třetí blok **Na PC bez desky** má tlačítka **▶ Simulace code.py** (`cpy sim`), **✓ Testy code.py** (`cpy test`), **▶ Simulace main.py** (`mpy sim`) a **✓ Testy main.py** (`mpy test`). Desku nepotřebuje, a proto se nikdy neztlumí. Viz [kapitola 7](#7-simulace-a-testy-na-pc-bez-desky).
 
-Další příkazy (výpis souborů, sledování výstupu, graf, diagnostika, …) jsou v terminálu – viz kapitola 5 a `.\cpy help`. Panel na ně odkazuje dole.
+**Všechny ostatní příkazy** (výpis souborů, sledování výstupu, graf, diagnostika, pojmenování desky, firmware, …) najdete pod tlačítky v rozbalovacím seznamu **▸ Další příkazy** – podle skupin a s hledáním. Kliknutím příkaz spustíte; když potřebuje parametr (např. soubor), panel se zeptá.
+
+- **ⓘ** u tlačítka i u příkazu ukáže nápovědu přímo v panelu: co příkaz dělá, jeho volby a příklady. Tlačítko **📖 Podrobný návod** otevře návod k příkazu (`docs/prikazy/`).
+- **Pravé tlačítko myši na příkazu:** Spustit · Spustit s volbami… · Nápověda · Podrobný návod · Kopírovat příkaz.
+- **Pravé tlačítko myši na desce:** Vybrat tuto desku · Která to je? (deska zabliká a na displeji ukáže své jméno) · Pojmenovat… · Diagnostika · Otevřít disk.
+- Příkazy, které mažou data nebo mění firmware (`wipe`, `setup`, `bootloader`, `flash`), jsou označené ⚠ a před spuštěním se zeptají; u firmwaru s důrazným varováním.
+- Dole je odkaz **📖 Návody ke všem příkazům** ([docs/prikazy/README.md](prikazy/README.md)).
 
 ### D) Sledování výstupů (Serial Monitor)
 Pro čtení výpisů z funkce `print(...)`:
@@ -167,10 +173,12 @@ Terminál otevřete klávesou `Ctrl+~`. Všechny příkazy jsou v nástroji **`c
 
 **Podrobný výpis:** příkazy, které spouštějí tlačítka panelu a Run on Save (`save`, `upload`, `main`, `reset`, `repl`, `wipe`), vypisují očíslované kroky – co se nahrává, kde je disk a port, co se na desce liší, co se zapsalo, první výstup programu po restartu. Při chybě poslední řádek řekne, ve kterém kroku a co s tím (např. `ERROR: v kroku 2 - port COM5 nelze otevrit` + rada odpojit Serial Monitor).
 
+**Nápověda:** `cpy help` vypíše přehled příkazů podle skupin, `cpy help <příkaz>` (nebo `cpy <příkaz> --help`) podrobnou nápovědu k jednomu příkazu – popis, volby a příklady. Návod ke každému příkazu je i v [docs/prikazy/](prikazy/README.md).
+
 ### A) Základní příkazy
 
 ```bash
-# Zobrazení nápovědy
+# Zobrazení nápovědy (přehled; s příkazem podrobně, např. cpy help plot)
 cpy help
 
 # 1. Nahrání projektu (jen změněné soubory; --all = všechny)
@@ -333,7 +341,7 @@ Složka **`pc/_stubs`** spolu s `pyrightconfig.json` v kořeni projektu zajišť
 
 | Problém | Příčina | Řešení |
 |---|---|---|
-| **Disk CIRCUITPY se po zapojení neobjeví** | 1. Použit pouze nabíjecí kabel bez datových linek.<br>2. Na desce je nahrán MicroPython místo CircuitPythonu. | 1. Použijte kvalitní datový kabel.<br>2. Přepněte desku Pico:ed do režimu BOOTSEL a nahrajte firmware CircuitPythonu (`.uf2` pro Pico:ed). |
+| **Disk CIRCUITPY se po zapojení neobjeví** | 1. Použit pouze nabíjecí kabel bez datových linek.<br>2. Na desce je nahrán MicroPython místo CircuitPythonu. | 1. Použijte kvalitní datový kabel.<br>2. Přepněte desku Pico:ed do režimu BOOTSEL a nahrajte firmware CircuitPythonu: `.\cpy flash firmware\adafruit-circuitpython-elecfreaks_picoed-en_US-10.3.2.uf2` (všechny soubory a mazací firmware: [firmware/README.md](../firmware/README.md)). |
 | **Zápis skončí chybou `Permission denied` (`Errno 13`), disk je jen pro čtení** | Deska ohlásila disk jako chráněný proti zápisu (občas po náhlém odpojení nebo přepětí), nebo ho zamyká `boot.py` se `storage.remount(...)`. | `Ctrl+S`, `cpy upload` i `cpy check` nejdřív samy zkusí jednou restartovat desku (výpis `restart:`). `cpy check` disk jen pro čtení pozná i bez pokusu o zápis. Když restart nejde nebo nepomůže:<br>1. `.\cpy reset --hard` – restart celé desky, disk se znovu připojí a bývá zase zapisovatelný (zavřete předtím Serial Monitor).<br>2. Nepomůže-li: odpojte USB kabel, vypněte a zapněte napájení robota a kabel zapojte zpět.<br>3. Zkontrolujte `boot.py`. |
 | **Deska bliká červeně / žlutě (Safe Mode)** | Kritická chyba hardware nebo odpojení USB kabelu během zápisu. | Otevřete soubor `boot_out.txt` na disku `CIRCUITPY`, kde je zapsán důvod pádu. Opravte chybu v `code.py` a stiskněte tlačítko RESET. |
 | **Kód se neustále restartuje ve smyčce** | Ve VS Code je zapnuté automatické ukládání s příliš krátkým intervalem. | Vypněte v nastavení VS Code volbu `files.autoSave` a ukládejte kód manuálně klávesami `Ctrl+S`. |

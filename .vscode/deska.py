@@ -86,8 +86,8 @@ from collections import deque
 from pathlib import Path
 
 SCRIPT_NAME = "deska.py"
-SCRIPT_VERSION = "2.12"
-SCRIPT_DATE = "2026-11-30"
+SCRIPT_VERSION = "2.13"
+SCRIPT_DATE = "2026-12-01"
 
 
 # ============================================================
@@ -111,6 +111,8 @@ MP_ENTRY = "main.py"            # hlavni program MicroPythonu
 
 DRIVE_LABEL = "CIRCUITPY"       # jmeno USB disku desky s CircuitPythonem
 BOOT_LABEL = "RPI-RP2"          # jmeno disku RP2040 v rezimu bootloaderu (BOOTSEL)
+BOOT_LABELS = (BOOT_LABEL, "RP2350")    # ... a RP2350 (Pico 2, Pico 2 W, Cytron MOTION 2350 Pro)
+BOOT_TEXT = "RPI-RP2 / RP2350"          # pro hlasky
 BAUD = 115200                   # u USB serioveho portu na rychlosti nezalezi
 
 # Kazde USB zarizeni ma dve cisla: VID (vyrobce) a PID (vyrobek).
@@ -517,6 +519,71 @@ def drive_read_only(drive):
         return None
 
 
+def find_boot_drives():
+    """Disky desek v rezimu bootloaderu (BOOTSEL): RPI-RP2 (RP2040) i RP2350."""
+    return [d for label in BOOT_LABELS for d in find_drives(label)]
+
+
+# Rodiny cipu v souborech UF2 (pole familyID v kazdem bloku). RP2040 bere jen
+# bloky RP2040, RP2350 bere bloky RP2350 a "absolute" (univerzalni mazaci
+# firmware jich ma vic). Firmware pro jiny cip bootloader TISE ignoruje -
+# deska pak "nic neudela" - proto se to kontroluje pred nahranim.
+UF2_FAMILIES = {0xE48BFF56: "RP2040", 0xE48BFF57: "absolute", 0xE48BFF58: "data",
+                0xE48BFF59: "RP2350", 0xE48BFF5A: "RP2350", 0xE48BFF5B: "RP2350"}
+
+
+def uf2_chips(path):
+    """Pro ktere cipy je soubor UF2: mnozina z {"RP2040", "RP2350"}.
+    Neni UF2 -> None. Neznama rodina (jiny cip) -> prazdna mnozina."""
+    import struct
+    try:
+        data = Path(path).read_bytes()
+    except OSError:
+        return None
+    if len(data) < 512 or len(data) % 512:
+        return None
+    fams = set()
+    for off in range(0, len(data), 512):
+        m0, m1, flags = struct.unpack_from("<3I", data, off)
+        if (m0, m1) != (0x0A324655, 0x9E5D5157) or struct.unpack_from("<I", data, off + 508)[0] != 0x0AB16F30:
+            return None
+        if flags & 0x2000:                          # blok ma rodinu cipu
+            fams.add(UF2_FAMILIES.get(struct.unpack_from("<I", data, off + 28)[0], "?"))
+    chips = set()
+    if "RP2040" in fams:
+        chips.add("RP2040")
+    if "RP2350" in fams or "absolute" in fams:
+        chips.add("RP2350")
+    return chips
+
+
+def boot_drive_chip(drive):
+    """Cip desky v bootloaderu podle INFO_UF2.TXT na jejim disku (RP2040 / RP2350), nebo None."""
+    try:
+        text = (Path(drive) / "INFO_UF2.TXT").read_text(encoding="ascii", errors="replace")
+    except OSError:
+        return None
+    return "RP2350" if "RP2350" in text else ("RP2040" if "RP2" in text else None)
+
+
+def board_line_chip(line):
+    """Cip podle radku z boot_out.txt ('... with rp2040' / '... with rp2350a'), nebo None."""
+    low = (line or "").lower()
+    return "RP2350" if "rp2350" in low else ("RP2040" if "rp2040" in low else None)
+
+
+def check_uf2_for(uf2, chip):
+    """Hodi CpyError, kdyz soubor neni UF2 nebo je pro jiny cip nez deska."""
+    chips = uf2_chips(uf2)
+    if chips is None:
+        raise CpyError(f"'{uf2.name}' neni platny soubor UF2 (firmware pro RP2040 / RP2350).")
+    if chip and chip not in chips:
+        need = " ani ".join(sorted(chips)) or "jiny cip"
+        raise CpyError(f"'{uf2.name}' je firmware pro {need}, ale deska ma cip {chip}. "
+                       f"Bootloader by ho tise ignoroval.\n"
+                       f"       Vyber soubor pro {chip} - prehled je ve firmware/README.md.")
+
+
 def wait_for(fn, timeout, step=0.5):
     """Opakovane vola fn(), dokud nevrati neco pravdiveho (nebo vyprsi cas)."""
     end = time.monotonic() + timeout
@@ -832,8 +899,8 @@ class Board:
 def why_no_circuitpy():
     """Napovi, proc nebyl nalezen disk CIRCUITPY."""
     tips = []
-    if find_drives(BOOT_LABEL):
-        tips.append("Deska je v rezimu bootloaderu (disk RPI-RP2): stiskni RESET, "
+    if find_boot_drives():
+        tips.append("Deska je v rezimu bootloaderu (disk RPI-RP2 / RP2350): stiskni RESET, "
                     "nebo nahraj firmware: cpy flash <soubor.uf2>.")
     for p in list_ports():
         if is_micropython_port(p):
@@ -1898,10 +1965,10 @@ def collect_devices():
                 "name": with_board_name(name, uid), "firmware": None,
                 "note": None, "usb": vidpid(p), "hw": hw, "label": name_of(uid), "uid": uid or None,
             })
-    for d in find_drives(BOOT_LABEL):
+    for d in find_boot_drives():
         devices.append({
             "platform": "bootloader", "tool": "cpy", "port": None, "drive": str(d),
-            "name": "deska v rezimu bootloaderu (RPI-RP2)", "firmware": None,
+            "name": "deska v rezimu bootloaderu (RPI-RP2 / RP2350)", "firmware": None,
             "note": "nahraj firmware (cpy flash <soubor.uf2>) nebo stiskni RESET",
         })
     for p in ports:
@@ -3073,8 +3140,8 @@ def cp_step_drive(st, board):
     drive = board.drive_or_none()
     if not drive:
         st.fail("disk CIRCUITPY nenalezen.",
-                *(["deska je v rezimu bootloaderu (disk RPI-RP2) - stiskni RESET"]
-                  if find_drives(BOOT_LABEL) else []),
+                *(["deska je v rezimu bootloaderu (disk RPI-RP2 / RP2350) - stiskni RESET"]
+                  if find_boot_drives() else []),
                 "je deska pripojena DATOVYM kabelem?",
                 "je na desce CircuitPython (ne MicroPython)? Over: .\\cpy devices")
     boot = read_boot_out(drive)
@@ -3578,8 +3645,8 @@ def cp_check(board, opts):
     if not port and not opts.port:
         say(col("ERROR", "error") + ": Seriovy port desky nenalezen.")
         problems += 1
-    if find_drives(BOOT_LABEL):
-        warn("Je pripojena deska v rezimu bootloaderu (disk RPI-RP2).")
+    if find_boot_drives():
+        warn("Je pripojena deska v rezimu bootloaderu (disk RPI-RP2 / RP2350).")
     line()
 
     if port and not opts.has("no-repl"):
@@ -3822,44 +3889,50 @@ def to_bootloader(board):
         repl.fire_and_forget("import microcontroller\n"
                              "microcontroller.on_next_reset(microcontroller.RunMode.BOOTLOADER)\n"
                              "microcontroller.reset()\n")
-    drive = wait_for(lambda: (find_drives(BOOT_LABEL) or [None])[0], 20)
+    drive = wait_for(lambda: (find_boot_drives() or [None])[0], 20)
     if not drive:
-        raise CpyError("Disk RPI-RP2 se neobjevil. Drz tlacitko BOOTSEL a stiskni RESET.")
+        raise CpyError("Disk RPI-RP2 / RP2350 se neobjevil. Drz tlacitko BOOTSEL a stiskni RESET.")
     say(f"Deska je v bootloaderu: disk {drive}", "done")
     return drive
 
 
 def cp_bootloader(board, opts):
-    """cpy bootloader: prepne desku do rezimu BOOTSEL (disk RPI-RP2)."""
+    """cpy bootloader: prepne desku do rezimu BOOTSEL (disk RPI-RP2 / RP2350)."""
     to_bootloader(board)
     say("Ven z bootloaderu: stiskni RESET, nebo nahraj firmware: cpy flash <soubor.uf2>", "info")
 
 
 def cp_flash(board, opts):
-    """cpy flash <soubor.uf2>: nahraje firmware (zkopiruje .uf2 na disk RPI-RP2)."""
+    """cpy flash <soubor.uf2>: nahraje firmware (zkopiruje .uf2 na disk RPI-RP2 / RP2350).
+    Soubor pro jiny cip nez deska odmitne (bootloader by ho tise ignoroval):
+    deska s CircuitPythonem - cip z boot_out.txt jeste pred prepnutim do bootloaderu,
+    deska v bootloaderu - cip z INFO_UF2.TXT."""
     if not opts.args:
-        raise CpyError("Zadej soubor s firmwarem: cpy flash <soubor.uf2>")
+        raise CpyError("Zadej soubor s firmwarem: cpy flash <soubor.uf2>   (firmware pro desky kurzu: firmware/)")
     uf2 = Path(opts.args[0])
     if not uf2.is_file() or uf2.suffix.lower() != ".uf2":
         raise CpyError(f"'{uf2}' neni soubor .uf2")
-    boot = find_drives(BOOT_LABEL)
+    boot = find_boot_drives()
     if boot:
         target = boot[0]
+        check_uf2_for(uf2, boot_drive_chip(target))
     else:
         if not board.drive_or_none():
             raise CpyError("Deska neni v bootloaderu ani nema disk CIRCUITPY.\n"
-                           "       Drz tlacitko BOOTSEL a stiskni RESET (objevi se disk RPI-RP2).")
+                           "       Drz tlacitko BOOTSEL a stiskni RESET (objevi se disk RPI-RP2 nebo RP2350).")
+        check_uf2_for(uf2, board_line_chip(board.boot_info()["line"]))
         if not confirm(f"Prepnout desku do bootloaderu a nahrat {uf2.name}?", opts):
             raise CpyError("Zruseno.")
         target = to_bootloader(board)
+        check_uf2_for(uf2, boot_drive_chip(target))
     say(f"Nahravam {uf2.name} ({fmt_size(uf2.stat().st_size)}) na {target} ...", "info")
     with contextlib.suppress(OSError):          # deska se po zapisu sama odpoji
         shutil.copyfile(uf2, target / uf2.name)
     board._drive = None
-    drive = wait_for(lambda: board.drive_or_none() if not find_drives(BOOT_LABEL) else None, 60)
+    drive = wait_for(lambda: board.drive_or_none() if not find_boot_drives() else None, 60)
     if drive:
         say(f"Firmware nahran: {read_boot_out(drive)['line']}", "done")
-    elif not find_drives(BOOT_LABEL):
+    elif not find_boot_drives():
         say("Firmware nahran. Disk CIRCUITPY se neobjevil - mozna jde o jiny firmware (MicroPython?).", "done")
     else:
         raise CpyError("Deska zustala v bootloaderu - je soubor .uf2 urceny pro tuto desku?")
@@ -4244,8 +4317,8 @@ def mp_locate(opts):
         tips = []
         if find_drives(DRIVE_LABEL):
             tips.append("je pripojena deska s CircuitPythonem (disk CIRCUITPY) - na tu pouzij cpy")
-        if find_drives(BOOT_LABEL):
-            tips.append("deska je v rezimu bootloaderu (disk RPI-RP2) - stiskni RESET")
+        if find_boot_drives():
+            tips.append("deska je v rezimu bootloaderu (disk RPI-RP2 / RP2350) - stiskni RESET")
         tips.append("je deska pripojena DATOVYM kabelem a je na ni MicroPython? Over: .\\mpy devices")
         return None, "", tips
 
@@ -5550,150 +5623,674 @@ HELP_MAIN = """Pouziti:  python .vscode/deska.py <nastroj> <prikaz> [volby]
   cpy <prikaz>    CircuitPython (Pico:ed v1 a v2, disk CIRCUITPY)
   devices         jake desky jsou pripojene a ktery nastroj na ne pouzit
   vscode          nastavi panel a Run on Save v .vscode/settings.json
+  commands --json katalog prikazu pro panel ve VS Code
+  docs [--check]  vygeneruje navody docs/prikazy/*.md z katalogu prikazu
+                  (--check jen overi, ze odpovidaji)
 
 Kratce:  .\\mpy help   .\\cpy help   (Windows PowerShell)
          ./mpy.sh help ./cpy.sh help (Linux / macOS)
 """
 
-HELP_MPY = """Pouziti: mpy <prikaz> [volby]          (v PowerShellu: .\\mpy <prikaz>)
+# ------------------------------------------------------------
+# Katalog prikazu: JEDINY zdroj popisu prikazu cpy a mpy.
+# Z nej vznika:
+#   - prehled  cpy help / mpy help         (help_overview)
+#   - podrobna napoveda  cpy help <prikaz> (help_command)
+#   - JSON pro panel ve VS Code: deska.py commands --json (commands_json)
+#   - navody docs/prikazy/<prikaz>.md:  deska.py docs   (docs_write; test hlida,
+#     ze soubory v gitu odpovidaji katalogu: deska.py docs --check)
+# Texty jsou cesky s diakritikou a v Markdownu (`kod`, **tucne**, odrazky "- ").
+# Terminal dostane text bez diakritiky a bez znacek Markdownu (to_terminal).
+# Hodnota muze byt spolecna, nebo slovnik {"cpy": ..., "mpy": ...} pro kazdy nastroj.
+# Pole prikazu:
+#   name, tools          jmeno a nastroje ("cpy", "mpy"); aliases {nastroj: [...]}
+#   group                skupina (CMD_GROUPS)
+#   args                 parametry za prikazem v prehledu, napr. "[soubor]"
+#   short, text          jednoradkovy a podrobny popis; notes = jen pro jeden nastroj
+#   options              [{"flag", "arg", "text", "tools"}] - volby prikazu
+#   param                parametr pro panel (dotaz pred spustenim): {"label",
+#                        "required", "placeholder", "files" (glob), "choices",
+#                        "browse" (soubor i mimo projekt - okno pro vyber souboru)}
+#   examples             [("{t} plot --split", "popis", nastroje)]
+#   port, writes, stops  potrebuje seriovy port / zapisuje na desku / zastavi program
+#   danger, confirm, yes nebezpecny prikaz ("data" = smaze data, "firmware" = meni
+#                        firmware); otazka v dialogu panelu; yes = CLI se samo pta
+#                        a panel po potvrzeni prida --yes
+# ------------------------------------------------------------
+CMD_GROUPS = [
+    ("program", "Program na desce"),
+    ("soubory", "Soubory na desce"),
+    ("vystup", "Výstup, graf a měření"),
+    ("deska", "Výběr desky a diagnostika"),
+    ("nastaveni", "Nastavení a nápověda"),
+    ("pc", "Na PC bez desky"),
+    ("firmware", "Firmware (mění desku)"),
+]
+TOOL_NAMES = {"cpy": "CircuitPython", "mpy": "MicroPython"}
+ENTRY = {"cpy": "code.py", "mpy": "main.py"}
 
-  upload                nahraje projekt na desku (co se nahrava: .vscode/upload.toml)
-  main                  nahraje jen main.py
-  files [pico|microbit] co se z projektu nahraje a proc se co vynecha (bez desky)
-  runmain [soubor]      spusti main.py (nebo jiny soubor) z RAM bez zapisu na desku
-  repl                  interaktivni konzole Pythonu na desce   (konec: Ctrl+])
-  monitor [--restart]   sleduje vystupy print() bez zasahu do desky (konec: Ctrl+C);
-                        --restart = program nejdriv spusti znovu. Vystup se uklada
-                        do data/monitor_<datum>_<cas>.txt (--save=jmeno, --no-save);
-                        graf z nej: plot --file=data/monitor_....txt
-  list                  stromovy vypis souboru na desce
-  check                 diagnostika desky
-  wipe                  smaze vsechny soubory na desce (s potvrzenim)
-  setup                 kompletni priprava: wipe + upload + list
-  reset [--hard]        restart: spusti main.py (--hard = restart cele desky)
-  plot [volby]          zivy graf hodnot, ktere program vypisuje pres print();
-                        osa X = 1. cislo na radku (cas). Volby:
-      --x=N             osa X = N. cislo (zavislost jedne hodnoty na druhe, tecky)
-      --y=M[,K]         kreslit jen tato cisla
-      --y2=M[,K]        tato cisla na prave ose Y s vlastnim meritkem
-      --split           kazde cislo ve vlastnim panelu pod sebou
-                        Radek 'cas, PWM, rychlost': --x=2 --y=3 = rychlost podle PWM,
-                        --y2=3 = PWM vlevo, rychlost vpravo. Jmena hodnot v legende:
-                        na desce print("#plot: cas, PWM, rychlost") - kdykoliv, i znovu
-                        Prijate hodnoty se ukladaji do data/graf_<datum>_<cas>.csv:
-      --save=jmeno      ulozit do data/jmeno.csv
-      --no-save         neukladat
-      --file=soubor     nakreslit ulozene mereni .csv nebo zaznam monitoru .txt
-                        (bez desky; --file=last = nejnovejsi soubor v data/)
-  excel [soubor]        ulozene mereni pro cesky Excel: soubor_excel.csv se strednikem
-                        a desetinnou carkou (bez jmena: nejnovejsi v data/)
-  select [port|jmeno|auto]  zvoli aktivni desku (nebo interaktivni vyber); podle jmena
-                        se deska najde i po zmene portu
-  name [jmeno]          pojmenuje aktivni desku (napr. Robot1); bez jmena ukaze jmena,
-                        --clear jmeno zrusi. Jmeno plati jen na tomto PC
-  identify (blink)      ktera deska je aktivni? blika jeji LED, micro:bit ukaze srdicko
-                        a jmeno desky (nebo port); program se zastavi a pak spusti znovu
-  minify [off|simple|full|max]  zmenseni .py souboru pri nahravani (setri misto na micro:bitu)
-  minify keep <jmena>   jmena, ktera se pri zmenseni nikdy neprejmenuji (unkeep = odebrat)
-  minify exclude <soubory>  soubory, ktere se nezmensuji (include = vratit)
-  devices               jake desky jsou pripojene
-  help                  tato napoveda
+_OPT_STOP = {"flag": "--stop", "tools": ("cpy",),
+             "text": "před zápisem zastaví program přes sériový port a po zápisu ho jednou spustí "
+                     "(hodí se pro velká nahrávání nebo když program vypnul autoreload)"}
+_OPT_WATCH = {"flag": "--watch", "tools": ("cpy",),
+              "text": "po zápisu poslouchá sériový port a ukáže, jestli se program spustil "
+                      "a co vypsal (port musí být volný)"}
+_OPT_SAVE = {"flag": "--save", "arg": "jmeno", "text": "uložit pod tímto jménem do složky `data/`"}
+_OPT_NOSAVE = {"flag": "--no-save", "text": "nic neukládat"}
 
-Na PC bez desky (falesny hardware z pc/_fake):
-  sim [soubor]          simulace programu (main.py): vypisuje LED, displej, bzucak;
-                        klavesy a / b = tlacitko A / B (micro:bit: l = logo), q = konec
-      --picoed | --pico | --microbit   simulovana deska: ELECFREAKS Pico:ed v2,
-                        Raspberry Pi Pico, BBC micro:bit v2 (bez volby podle pripojene
-                        desky: micro:bit -> micro:bit, jinak Pico:ed)
-  test [vzor]           unit testy z pc/tests_mpy (jen soubory podle vzoru, napr. test_main);
-                        testy bezi na Pico:ed, test si muze vybrat micro:bit (viz pc/tests_mpy)
-      --coverage        navic pokryti kodu: kolik radku programu a knihoven testy spustily
-      --html            pokryti i jako stranka s obarvenym kodem (htmlcov/index.html,
-                        otevre se v prohlizeci)
+COMMANDS_DOC = [
+    # ---------------- Soubory na desce ----------------
+    dict(name="upload", tools=("cpy", "mpy"), group="soubory",
+         args={"cpy": "[--all]", "mpy": ""},
+         short="nahraje projekt na desku (jen změněné soubory)",
+         text="Nahraje na desku soubory projektu: program, vaše moduly a knihovny. "
+              "Co se nahrává a kam, určuje `.vscode/upload.toml`; přehled bez desky ukáže příkaz `files`.\n\n"
+              "Nahrávají se jen soubory, které se od desky liší, takže opakované nahrání je rychlé.",
+         notes={"cpy": "Soubory se kopírují přímo na disk `CIRCUITPY` (sériový port není potřeba) a `code.py` "
+                       "jde jako poslední. Program pak spustí sám CircuitPython (autoreload). "
+                       "Když je disk jen pro čtení, příkaz jednou zkusí restartovat desku.",
+                "mpy": "Soubory se nahrávají přes sériový port (`mpremote`). MicroPython program po nahrání "
+                       "**sám nespustí** - spusťte ho příkazem `reset` (v panelu ▶ Spustit main.py)."},
+         options=[{"flag": "--all", "tools": ("cpy",), "text": "nahraje všechny soubory, i nezměněné"},
+                  _OPT_STOP, _OPT_WATCH],
+         examples=[("{t} upload", "nahraje změněné soubory", None),
+                   ("{t} upload --all", "nahraje všechno znovu", ("cpy",)),
+                   ("{t} upload --stop", "program při nahrávání stojí, pak se jednou spustí", ("cpy",))],
+         port={"cpy": False, "mpy": True}, writes=True, stops={"cpy": False, "mpy": True}),
+    dict(name="main", tools=("cpy", "mpy"), group="soubory", aliases={"cpy": ["code"]},
+         args={"cpy": "[--all]", "mpy": ""},
+         short={"cpy": "nahraje jen code.py", "mpy": "nahraje jen main.py"},
+         text="Nahraje na desku jen hlavní program. Rychlejší než `upload`, když jste měnili jen jeho.",
+         notes={"cpy": "Program po zápisu spustí autoreload.",
+                "mpy": "Program se po nahrání nespustí sám - spusťte ho příkazem `reset`."},
+         options=[{"flag": "--all", "tools": ("cpy",), "text": "zapíše i nezměněný soubor"},
+                  _OPT_STOP, _OPT_WATCH],
+         examples=[("{t} main", "nahraje hlavní program", None)],
+         port={"cpy": False, "mpy": True}, writes=True),
+    dict(name="save", tools=("cpy",), group="soubory", args="<soubor>",
+         short="zkopíruje jeden soubor na desku (volá ho Run on Save po Ctrl+S)",
+         text="Zkopíruje na disk `CIRCUITPY` jeden soubor, pokud ho pravidla v `.vscode/upload.toml` povolují "
+              "a liší se od desky. Tohle volá rozšíření **Run on Save** po každém `Ctrl+S` - ručně ho "
+              "potřebujete jen výjimečně.\n\nSériový port nepoužívá, funguje i s otevřeným Serial Monitorem.",
+         param={"label": "soubor", "required": True, "files": "**/*.{py,toml,json,txt,csv}"},
+         examples=[("{t} save code.py", "zkopíruje code.py", None)],
+         port=False, writes=True),
+    dict(name="list", tools=("cpy", "mpy"), group="soubory", aliases={"cpy": ["ls"], "mpy": ["ls"]},
+         short="stromový výpis souborů na desce",
+         text="Vypíše soubory a složky na desce jako strom, s velikostmi.",
+         notes={"mpy": "U micro:bitu ukáže i odhad zaplnění úložiště (asi 20 kB)."},
+         examples=[("{t} list", "co je na desce", None)],
+         port={"cpy": False, "mpy": True}),
+    dict(name="open", tools=("cpy",), group="soubory",
+         short="otevře disk CIRCUITPY ve správci souborů",
+         text="Otevře disk `CIRCUITPY` aktivní desky v Průzkumníku (Windows), Finderu nebo správci souborů.",
+         examples=[("{t} open", "", None)], port=False),
+    dict(name="lib", tools=("cpy",), group="soubory", args="[příkaz circup]",
+         short="knihovny z Adafruit Bundle (circup): install, update, list…",
+         text="Spravuje knihovny CircuitPythonu na desce nástrojem `circup` (stáhne je z Adafruit Bundle "
+              "ve verzi pro firmware desky). Bez parametru vypíše nainstalované knihovny (`freeze`).\n\n"
+              "Potřebuje internet a nástroj `circup` (nainstaluje `setup.bat`).",
+         param={"label": "příkaz circup", "required": False, "placeholder": "install adafruit_motor"},
+         examples=[("{t} lib install adafruit_motor", "nainstaluje knihovnu", None),
+                   ("{t} lib update", "aktualizuje knihovny na desce", None),
+                   ("{t} lib list", "co jde aktualizovat", None)],
+         port=False, writes=True),
+    dict(name="wipe", tools=("cpy", "mpy"), group="soubory", args={"cpy": "[--format]", "mpy": ""},
+         short="smaže všechny soubory na desce (zeptá se)",
+         text="Smaže z desky všechny soubory a složky - program, moduly i knihovny. Hodí se pro čistý začátek. "
+              "Operace je **nevratná**: co nemáte v projektu na PC, je pryč.",
+         notes={"cpy": "`boot_out.txt` zůstane (zapisuje ho CircuitPython sám).",
+                "mpy": "Smaže se i `boot.py` a `main.py`; MicroPython pak po startu nic nespustí."},
+         options=[{"flag": "--format", "tools": ("cpy",),
+                   "text": "místo mazání disk přeformátuje (`storage.erase_filesystem`) - když je souborový "
+                           "systém poškozený"},
+                  _OPT_STOP, _OPT_WATCH],
+         examples=[("{t} wipe", "zeptá se a smaže", None),
+                   ("{t} wipe --yes", "bez otázky", None)],
+         port={"cpy": False, "mpy": True}, writes=True, danger="data", yes=True,
+         confirm={"cpy": "Smazat VŠECHNY soubory na disku CIRCUITPY? Operace je nevratná.",
+                  "mpy": "Smazat VŠECHNY soubory na desce s MicroPythonem? Operace je nevratná."}),
+    dict(name="setup", tools=("cpy", "mpy"), group="soubory",
+         short="kompletní příprava desky: wipe + upload + list (zeptá se)",
+         text="Připraví desku od nuly: smaže z ní všechno, nahraje celý projekt a vypíše, co na desce je. "
+              "Hodí se pro novou desku nebo když si nejste jisti, co na desce zůstalo. "
+              "Smazání je **nevratné**.",
+         options=[_OPT_STOP, _OPT_WATCH],
+         examples=[("{t} setup", "zeptá se, smaže a nahraje", None)],
+         port={"cpy": False, "mpy": True}, writes=True, danger="data", yes=True,
+         confirm={"cpy": "Smazat obsah disku CIRCUITPY a nahrát celý projekt znovu? Smazání je nevratné.",
+                  "mpy": "Smazat desku s MicroPythonem a nahrát celý projekt znovu? Smazání je nevratné."}),
+    # ---------------- Program na desce ----------------
+    dict(name="reset", tools=("cpy", "mpy"), group="program", args="[--hard]",
+         short={"cpy": "znovu spustí code.py", "mpy": "spustí main.py (restart desky)"},
+         text="Spustí program na desce znovu od začátku (měkký restart, jako `Ctrl+D` v REPL) a ukáže jeho "
+              "první výstup.",
+         notes={"mpy": "U MicroPythonu je to způsob, jak spustit program po nahrání."},
+         options=[{"flag": "--hard", "text": "restart celé desky (jako tlačítko RESET): deska se odpojí z USB "
+                                             "a znovu připojí"}],
+         examples=[("{t} reset", "program znovu od začátku", None),
+                   ("{t} reset --hard", "restart celé desky", None)],
+         port=True, stops=True),
+    dict(name="runmain", tools=("cpy", "mpy"), group="program", aliases={"cpy": ["run"], "mpy": ["run"]},
+         args="[soubor]",
+         short={"cpy": "spustí code.py (nebo jiný soubor) z RAM bez zápisu na desku",
+                "mpy": "spustí main.py (nebo jiný soubor) z RAM bez zápisu na desku"},
+         text="Pošle program do paměti desky a spustí ho - na disk se nic nezapisuje. Hodí se na rychlé "
+              "vyzkoušení. Moduly, které program importuje, se ale načítají **z desky**: když jste je "
+              "změnili, nejdřív je nahrajte (`upload`).",
+         param={"label": "soubor", "required": False, "files": "**/*.py"},
+         examples=[("{t} runmain", "spustí hlavní program z PC", None),
+                   ("{t} runmain pokus.py", "spustí jiný soubor", None)],
+         port=True, stops=True),
+    dict(name="stop", tools=("cpy",), group="program", args="[--wait]",
+         short="zastaví program (Ctrl+C), deska zůstane v REPL",
+         text="Zastaví běžící program jako `Ctrl+C`. Deska pak čeká v REPL, dokud program znovu nespustíte "
+              "(`reset`) nebo nenahrajete nový.",
+         options=[{"flag": "--wait", "text": "nejdřív počká, až se deska připojí - tak jde zastavit i program, "
+                                             "který desku hned po startu zahltí"}],
+         examples=[("{t} stop", "", None), ("{t} stop --wait", "a pak připojte desku", None)],
+         port=True, stops=True),
+    dict(name="repl", tools=("cpy", "mpy"), group="program",
+         short="interaktivní konzole Pythonu na desce (konec: Ctrl+])",
+         text="Otevře konzoli (REPL) desky: můžete psát příkazy Pythonu a hned vidět výsledek, nebo sledovat "
+              "výpisy programu. `Ctrl+C` zastaví program, `Ctrl+D` ho spustí znovu, `Ctrl+]` konzoli zavře.",
+         examples=[("{t} repl", "", None)], port=True),
+    # ---------------- Vystup, graf a mereni ----------------
+    dict(name="monitor", tools=("cpy", "mpy"), group="vystup", args="[--restart]",
+         short="sleduje výstup print() a ukládá ho do data/ (konec: Ctrl+C)",
+         text="Jen čte, co program na desce vypisuje (`print`), a nic do desky neposílá - program běží dál. "
+              "Všechno se zároveň ukládá do `data/monitor_<datum>_<čas>.txt`; graf ze záznamu nakreslí "
+              "`plot --file=last`.\n\nHodí se i pro jízdu bez kabelu: program počká, až se připojíte "
+              "monitorem, a pak vypíše uložené logy - v tom případě **nepoužívejte** `--restart`.",
+         options=[{"flag": "--restart", "text": "program nejdřív spustí znovu od začátku"},
+                  _OPT_SAVE, _OPT_NOSAVE],
+         examples=[("{t} monitor", "sleduje výstup", None),
+                   ("{t} monitor --restart", "spustí program znovu a sleduje ho", None),
+                   ("{t} monitor --save=jizda1", "uloží do data/jizda1.txt", None)],
+         port=True),
+    dict(name="plot", tools=("cpy", "mpy"), group="vystup", args="[volby]",
+         short="živý graf čísel, která program vypisuje (ukládá do data/*.csv)",
+         text="Kreslí v okně graf hodnot, které program vypisuje přes `print()`: každý řádek čísel "
+              "(`print(cas, pwm, rychlost)`) je jeden bod, první číslo je osa X. Jména hodnot do legendy "
+              "pošlete řádkem `print(\"#plot: čas, PWM, rychlost\")`. Ostatní text se přeskočí.\n\n"
+              "Přijaté hodnoty se ukládají do `data/graf_<datum>_<čas>.csv` (čárka, desetinná tečka). "
+              "Pro český Excel je převede příkaz `excel`. Podrobně v `docs/Graf.md`.",
+         options=[{"flag": "--x", "arg": "N", "text": "osa X = N. číslo na řádku (závislost jedné hodnoty "
+                                                       "na druhé, kreslí se tečky)"},
+                  {"flag": "--y", "arg": "M[,K]", "text": "kreslit jen tato čísla"},
+                  {"flag": "--y2", "arg": "M[,K]", "text": "tato čísla na pravé ose Y s vlastním měřítkem"},
+                  {"flag": "--split", "text": "každé číslo ve vlastním grafu pod sebou"},
+                  _OPT_SAVE, _OPT_NOSAVE,
+                  {"flag": "--file", "arg": "soubor", "text": "nakreslit uložené měření `.csv` nebo záznam "
+                                                              "monitoru `.txt` bez desky; `last` = nejnovější "
+                                                              "soubor v `data/`"},
+                  {"flag": "--seconds", "arg": "N", "text": "graf po N sekundách sám skončí"}],
+         examples=[("{t} plot", "živý graf", None),
+                   ("{t} plot --y2=3", "3. číslo na pravé ose", None),
+                   ("{t} plot --x=2 --y=3", "3. číslo podle 2. (např. rychlost podle PWM)", None),
+                   ("{t} plot --file=last", "poslední uložené měření", None)],
+         port=True),
+    dict(name="excel", tools=("cpy", "mpy"), group="vystup", args="[soubor]",
+         short="uložené měření pro český Excel (středník, desetinná čárka)",
+         text="Převede uložené měření (`.csv` z `plot`) do tvaru pro český Excel: středník jako oddělovač, "
+              "desetinná čárka, kódování UTF-8 s BOM. Vznikne vedle něj `<jméno>_excel.csv`. "
+              "Bez jména vezme nejnovější měření v `data/`. Deska není potřeba.",
+         param={"label": "soubor", "required": False, "files": "data/*.csv"},
+         examples=[("{t} excel", "nejnovější měření", None),
+                   ("{t} excel graf_motor_rozjezd", "konkrétní soubor (přípona není nutná)", None)],
+         port=False),
+    # ---------------- Vyber desky a diagnostika ----------------
+    dict(name="devices", tools=("cpy", "mpy"), group="deska",
+         short="jaké desky jsou připojené (CircuitPython i MicroPython)",
+         text="Vypíše připojené desky: port, disk, jméno desky (`name`), firmware a která je vybraná. "
+              "Sériové porty neotevírá, takže nevadí běžícímu REPL ani monitoru. "
+              "Stejně funguje i `python .vscode/deska.py devices`.",
+         options=[{"flag": "--json", "text": "výpis jako JSON (čte ho panel ve VS Code)"}],
+         examples=[("{t} devices", "", None)], port=False),
+    dict(name="select", tools=("cpy", "mpy"), group="deska",
+         args={"cpy": "[disk|port|jméno|auto]", "mpy": "[port|jméno|auto]"},
+         short="vybere aktivní desku, když je jich připojeno víc",
+         text="Určí, se kterou deskou budou příkazy pracovat. Bez parametru nabídne očíslovaný seznam. "
+              "Vybrat jde portem, u CircuitPythonu i diskem, nebo jménem z příkazu `name` - deska se pak najde "
+              "i po přepojení do jiného USB. `auto` výběr zruší (použije se první nalezená deska).\n\n"
+              "Totéž udělá kliknutí na desku v panelu. Kterou desku máte vybranou, ukáže `identify`.",
+         param={"label": "deska", "required": False, "choices": "devices"},
+         examples=[("{t} select", "nabídne seznam", None),
+                   ("{t} select COM5", "podle portu", None),
+                   ("{t} select F:", "podle disku", ("cpy",)),
+                   ("{t} select Robot1", "podle jména", None),
+                   ("{t} select auto", "zrušit výběr", None)],
+         port=False),
+    dict(name="name", tools=("cpy", "mpy"), group="deska", args="[jméno]",
+         short="pojmenuje aktivní desku (např. Robot1)",
+         text="Uloží jméno aktivní desky. Jméno patří desce (číslu UID jejího čipu), ne portu ani disku, "
+              "takže platí i po `wipe`, po přehrání firmwaru a po přepojení do jiného USB - ale jen na tomto PC. "
+              "Jméno pak ukazují `devices`, `select` a panel a deska se dá vybrat jménem (`select Robot1`).\n\n"
+              "Bez jména příkaz vypíše jméno aktivní desky a všechny pojmenované desky. Jméno má nejvýš "
+              "24 znaků (písmena, číslice, mezera, `.`, `-`, `_`) a jedno jméno může mít jen jedna deska.",
+         options=[{"flag": "--clear", "text": "jméno zruší"}],
+         param={"label": "jméno desky", "required": False, "placeholder": "Robot1"},
+         examples=[("{t} name Robot1", "pojmenuje aktivní desku", None),
+                   ("{t} name", "ukáže jména", None),
+                   ("{t} name --clear", "zruší jméno", None)],
+         port=False),
+    dict(name="identify", tools=("cpy", "mpy"), group="deska", aliases={"cpy": ["blink"], "mpy": ["blink"]},
+         short="která deska je aktivní? zabliká LED a ukáže jméno",
+         text="Ukáže, se kterou deskou nástroj pracuje: zastaví program, bliká LED a pak program spustí znovu. "
+              "Na disk se nic nezapisuje.",
+         notes={"cpy": "Pico:ed navíc bliká celým displejem a projede na něm jméno desky (nebo port).",
+                "mpy": "Pico bliká LED. micro:bit LED nemá - ukáže srdíčko a jméno desky (nebo port)."},
+         examples=[("{t} identify", "", None), ("{t} blink", "totéž", None)],
+         port=True, stops=True),
+    dict(name="check", tools=("cpy", "mpy"), group="deska", args={"cpy": "[--no-repl]", "mpy": ""},
+         short="diagnostika desky",
+         text="Zkontroluje desku a vypíše, co zjistí.",
+         notes={"cpy": "Disk (i jestli jde zapisovat - disk jen pro čtení pozná a jednou zkusí restartovat "
+                       "desku), firmware, verzi Pico:ed (v1 / v2), sériový port a test REPL (program se zastaví "
+                       "a znovu spustí), nouzový režim a vypnutý autoreload.",
+                "mpy": "Odpověď desky, firmware, volnou paměť a místo, soubory na desce a nastavení zmenšení "
+                       "souborů."},
+         options=[{"flag": "--no-repl", "tools": ("cpy",), "text": "bez testu REPL - program na desce běží dál"}],
+         examples=[("{t} check", "", None)],
+         port=True, stops={"cpy": True, "mpy": False}),
+    # ---------------- Nastaveni a napoveda ----------------
+    dict(name="files", tools=("cpy", "mpy"), group="nastaveni", args={"cpy": "", "mpy": "[pico|microbit]"},
+         short="co se z projektu nahraje na desku a proč se co vynechá (bez desky)",
+         text="Ukáže přesný seznam souborů, které `upload` nahraje, kam na desce půjdou a proč se ostatní "
+              "vynechají - podle pravidel v `.vscode/upload.toml`. Deska není potřeba.",
+         notes={"mpy": "Pravidla se liší pro Pico a micro:bit (ten nemá složky). Bez parametru se použije "
+                       "připojená deska; jinou zvolíte parametrem `pico` nebo `microbit`."},
+         param={"tools": ("mpy",), "label": "deska", "required": False, "choices": ["pico", "microbit"]},
+         examples=[("{t} files", "", None), ("{t} files microbit", "pravidla pro micro:bit", ("mpy",))],
+         port=False),
+    dict(name="minify", tools=("cpy", "mpy"), group="nastaveni",
+         args={"cpy": "[off|simple|full]", "mpy": "[off|simple|full|max]"},
+         short="zmenšení .py souborů při nahrávání (šetří místo)",
+         text="Zapne nebo vypne zmenšování `.py` souborů při nahrávání: `simple` odstraní komentáře "
+              "a prázdné řádky, `full` navíc zkrátí jména. Zdrojáky v projektu se nemění. Nastavení se "
+              "pamatuje v projektu. Bez parametru ukáže stav a kolik by se ušetřilo.\n\n"
+              "- `minify keep <jména>` - jména, která se nikdy nepřejmenují (`unkeep` = odebrat)\n"
+              "- `minify exclude <soubory>` - soubory, které se nezmenšují (`include` = vrátit)",
+         notes={"mpy": "Hlavně pro micro:bit (asi 20 kB místa). `max` navíc sloučí program a moduly do "
+                       "jednoho souboru. Podrobně v `docs/MicroBit.md`.",
+                "cpy": "Na Pico:ed obvykle není potřeba."},
+         param={"label": "úroveň", "required": False,
+                "choices": {"cpy": ["off", "simple", "full"], "mpy": ["off", "simple", "full", "max"]}},
+         examples=[("{t} minify", "ukáže stav", None), ("{t} minify simple", "zapne", None),
+                   ("{t} minify off", "vypne", None)],
+         port=False),
+    dict(name="help", tools=("cpy", "mpy"), group="nastaveni", args="[příkaz]",
+         short="přehled příkazů; s příkazem podrobná nápověda",
+         text="Bez parametru vypíše přehled všech příkazů. S jménem příkazu vypíše podrobnou nápovědu: "
+              "popis, volby a příklady. Totéž udělá volba `--help` za příkazem. Podrobné návody jsou "
+              "v `docs/prikazy/`.",
+         examples=[("{t} help", "přehled", None), ("{t} help plot", "nápověda k plot", None),
+                   ("{t} plot --help", "totéž", None)],
+         port=False),
+    # ---------------- Na PC bez desky ----------------
+    dict(name="sim", tools=("cpy", "mpy"), group="pc", args="[soubor]",
+         short={"cpy": "simulace code.py na PC (falešný hardware)", "mpy": "simulace main.py na PC (falešný hardware)"},
+         text="Spustí program na PC místo na desce. Moduly desky nahradí falešný hardware z `pc/_fake` a "
+              "konzole vypisuje, co by dělala LED, displej a bzučák. Klávesy `a` / `b` stisknou tlačítko "
+              "A / B, `q` simulaci ukončí.",
+         notes={"cpy": "Simuluje Pico:ed.",
+                "mpy": "Simuluje Pico:ed v2, Raspberry Pi Pico nebo micro:bit (na micro:bitu `l` = logo). "
+                       "Bez volby podle připojené desky: micro:bit, jinak Pico:ed."},
+         options=[{"flag": "--picoed", "tools": ("mpy",), "text": "simulovat ELECFREAKS Pico:ed v2"},
+                  {"flag": "--pico", "tools": ("mpy",), "text": "simulovat Raspberry Pi Pico"},
+                  {"flag": "--microbit", "tools": ("mpy",), "text": "simulovat BBC micro:bit v2"}],
+         param={"label": "soubor", "required": False, "files": "**/*.py"},
+         examples=[("{t} sim", "simulace hlavního programu", None),
+                   ("{t} sim --microbit", "jako na micro:bitu", ("mpy",))],
+         port=False),
+    dict(name="test", tools=("cpy", "mpy"), group="pc", args="[vzor]",
+         short={"cpy": "unit testy z pc/tests na PC", "mpy": "unit testy z pc/tests_mpy na PC"},
+         text="Spustí unit testy programu na PC s falešným hardwarem (čas v testu sám neběží, test ho posouvá). "
+              "Vzor vybere jen některé soubory testů.",
+         options=[{"flag": "--coverage", "text": "navíc pokrytí kódu: kolik řádků programu a knihoven testy spustily"},
+                  {"flag": "--html", "text": "pokrytí i jako stránka s obarveným kódem (`htmlcov/index.html`, "
+                                             "otevře se v prohlížeči)"}],
+         param={"label": "vzor (např. test_code)", "required": False},
+         examples=[("{t} test", "všechny testy", None), ("{t} test --coverage", "s pokrytím kódu", None)],
+         port=False),
+    # ---------------- Firmware ----------------
+    dict(name="bootloader", tools=("cpy",), group="firmware",
+         short="přepne desku do režimu BOOTSEL (disk RPI-RP2 / RP2350)",
+         text="Přepne desku do režimu pro nahrání firmwaru (BOOTSEL): disk `CIRCUITPY` zmizí a objeví se "
+              "disk `RPI-RP2` (čip RP2040: Pico, Pico W, Pico:ed) nebo `RP2350` (Pico 2, Pico 2 W, Cytron "
+              "MOTION 2350 Pro). Program přestane běžet. Zpět: tlačítko RESET na desce, nebo nahrajte firmware "
+              "příkazem `flash`.",
+         examples=[("{t} bootloader", "", None)],
+         port=True, stops=True, danger="firmware",
+         confirm="Přepnout desku do režimu pro nahrání firmwaru (BOOTSEL)? Program přestane běžet a disk "
+                 "CIRCUITPY zmizí, dokud nestisknete RESET nebo nenahrajete firmware."),
+    dict(name="flash", tools=("cpy",), group="firmware", args="<soubor.uf2>",
+         short="nahraje do desky firmware (.uf2)",
+         text="Nahraje do desky nový firmware ze souboru `.uf2` (např. jinou verzi CircuitPythonu, nebo "
+              "MicroPython). Když deska není v bootloaderu, nejdřív ho do něj přepne. Firmware pro všechny "
+              "desky kurzu a mazací firmware jsou ve složce `firmware/` (přehled v `firmware/README.md`).\n\n"
+              "Soubor pro jiný čip, než má deska (RP2040 / RP2350), příkaz odmítne - bootloader by ho tiše "
+              "ignoroval a deska by nic neudělala.\n\n"
+              "**Pozor:** jiný firmware může znamenat jiné knihovny a jiný jazyk desky - po nahrání "
+              "MicroPythonu se deska ovládá příkazy `mpy`, ne `cpy`.",
+         param={"label": "soubor .uf2", "required": True, "files": "**/*.uf2", "browse": True},
+         examples=[("{t} flash firmware\\adafruit-circuitpython-elecfreaks_picoed-en_US-10.3.2.uf2",
+                    "CircuitPython pro Pico:ed", None),
+                   ("{t} flash firmware\\RPI_PICO-20260824-v1.29.0.uf2", "MicroPython pro Pico / Pico:ed", None),
+                   ("{t} flash firmware\\flash_nuke.uf2", "smaže celou paměť desky RP2040", None)],
+         port=True, stops=True, danger="firmware", yes=True,
+         confirm="Nahrát do desky NOVÝ FIRMWARE? Deska se přepne do bootloaderu a firmware se přepíše. "
+                 "Se špatným souborem přestane deska fungovat, dokud nenahrajete správný firmware."),
+]
 
-Volby:
-  --port COMx           port desky (jinak automaticky; promenna MICROPYTHON_PORT)
-  -y, --yes             bez potvrzovaci otazky (wipe, setup)
-"""
+# Volby, ktere plati pro vic prikazu (v prehledu na konci)
+COMMON_OPTIONS = {
+    "cpy": [("--port COMx", "sériový port desky (jinak automaticky; proměnná CIRCUITPY_PORT)"),
+            ("--drive F:", "disk desky (jinak automaticky; proměnná CIRCUITPY_PATH)"),
+            ("-y, --yes", "bez potvrzovací otázky (wipe, setup, flash)"),
+            ("--help", "podrobná nápověda k příkazu")],
+    "mpy": [("--port COMx", "port desky (jinak automaticky; proměnná MICROPYTHON_PORT)"),
+            ("-y, --yes", "bez potvrzovací otázky (wipe, setup)"),
+            ("--help", "podrobná nápověda k příkazu")],
+}
+HELP_FOOT = {
+    "cpy": "Práce se soubory (save, upload, main, list, wipe, setup) sériový port NEPOUŽÍVÁ - soubory se "
+           "zapisují přímo na disk a nový kód spustí autoreload. Port potřebují jen příkazy, které s deskou "
+           "mluví (repl, runmain, monitor, plot, stop, reset, check, identify, wipe --format, bootloader) - "
+           "před nimi Serial Monitor odpojte.",
+    "mpy": "Všechny příkazy, které pracují s deskou, potřebují sériový port - před nimi zavřete REPL "
+           "nebo Serial Monitor v jiném okně.",
+}
+DOCS_DIR_REL = "docs/prikazy"
+DOCS_MARK = "<!-- Vygenerovano z katalogu prikazu v .vscode/deska.py (deska.py docs) - needitovat rucne. -->"
+_ASCII_MAP = str.maketrans({"–": "-", "—": "-", "…": "...", "→": "->", "←": "<-", "×": "x", "„": '"',
+                            "“": '"', "”": '"', "‚": "'", "‘": "'", "’": "'", "▶": ">", "↻": "", "⬆": "^",
+                            "·": "-", "≥": ">=", "≤": "<="})
 
-HELP_CPY = """Pouziti: cpy <prikaz> [volby]          (v PowerShellu: .\\cpy <prikaz>)
 
-Stejne prikazy jako mpy:
-  upload [--all]        nahraje projekt na disk CIRCUITPY (jen zmenene soubory, --all = vse);
-                        co se nahrava, urcuje .vscode/upload.toml (prehled: cpy files)
-  main [--all]          nahraje jen code.py   (alias: code)
-  files                 co se z projektu nahraje a proc se co vynecha (bez desky)
-  runmain [soubor]      spusti code.py (nebo jiny soubor) z RAM bez zapisu na disk
-  repl                  interaktivni konzole Pythonu na desce   (konec: Ctrl+])
-  monitor [--restart]   sleduje vystupy print() bez zasahu do desky (konec: Ctrl+C);
-                        --restart = program nejdriv spusti znovu. Vystup se uklada
-                        do data/monitor_<datum>_<cas>.txt (--save=jmeno, --no-save);
-                        graf z nej: plot --file=data/monitor_....txt
-  list                  stromovy vypis obsahu desky
-  check [--no-repl]     diagnostika desky
-  wipe [--format]       smaze obsah desky (--format = preformatovani disku)
-  setup                 kompletni priprava: wipe + upload + list
-  reset [--hard]        znovu spusti code.py (--hard = restart cele desky)
-  plot [volby]          zivy graf hodnot, ktere program vypisuje pres print();
-                        osa X = 1. cislo na radku (cas). Volby:
-      --x=N             osa X = N. cislo (zavislost jedne hodnoty na druhe, tecky)
-      --y=M[,K]         kreslit jen tato cisla
-      --y2=M[,K]        tato cisla na prave ose Y s vlastnim meritkem
-      --split           kazde cislo ve vlastnim panelu pod sebou
-                        Radek 'cas, PWM, rychlost': --x=2 --y=3 = rychlost podle PWM,
-                        --y2=3 = PWM vlevo, rychlost vpravo. Jmena hodnot v legende:
-                        na desce print("#plot: cas, PWM, rychlost") - kdykoliv, i znovu
-                        Prijate hodnoty se ukladaji do data/graf_<datum>_<cas>.csv:
-      --save=jmeno      ulozit do data/jmeno.csv
-      --no-save         neukladat
-      --file=soubor     nakreslit ulozene mereni .csv nebo zaznam monitoru .txt
-                        (bez desky; --file=last = nejnovejsi soubor v data/)
-  excel [soubor]        ulozene mereni pro cesky Excel: soubor_excel.csv se strednikem
-                        a desetinnou carkou (bez jmena: nejnovejsi v data/)
-  select [disk|jmeno|auto]  zvoli aktivni desku (nebo interaktivni vyber); podle jmena
-                        se deska najde i po zmene disku nebo portu
-  name [jmeno]          pojmenuje aktivni desku (napr. Robot1); bez jmena ukaze jmena,
-                        --clear jmeno zrusi. Jmeno plati jen na tomto PC
-  identify (blink)      ktera deska je aktivni? blika jeji LED, Pico:ed navic displej
-                        a projede na nem jmeno desky (nebo port); program se zastavi
-                        a pak spusti znovu
-  minify [off|simple|full]  zmenseni .py souboru pri zapisu na desku
-  minify keep <jmena>   jmena, ktera se pri zmenseni nikdy neprejmenuji (unkeep = odebrat)
-  minify exclude <soubory>  soubory, ktere se nezmensuji (include = vratit)
-  devices               jake desky jsou pripojene
-  help                  tato napoveda
+def per_tool(value, tool):
+    """Hodnota pole katalogu pro nastroj (spolecna, nebo {"cpy": .., "mpy": ..})."""
+    return value.get(tool) if isinstance(value, dict) else value
 
-Jen pro CircuitPython:
-  save <soubor>         zkopiruje jeden soubor (pouziva Run on Save po Ctrl+S)
-  stop [--wait]         zastavi program (Ctrl+C); --wait nejdriv pocka na pripojeni desky
-  lib [prikaz]          knihovny pres circup: install X, uninstall X, update, list, freeze
-  open                  otevre disk CIRCUITPY ve spravci souboru
-  bootloader            prepne desku do rezimu BOOTSEL (disk RPI-RP2)
-  flash <soubor.uf2>    nahraje firmware do desky
 
-Na PC bez desky (falesny hardware z pc/_fake; pro main.py: mpy sim, mpy test):
-  sim [soubor]          simulace programu (code.py): vypisuje LED, displej, bzucak;
-                        klavesy a / b = tlacitko A / B, q = konec
-  test [vzor]           unit testy z pc/tests (jen soubory podle vzoru, napr. test_code)
-      --coverage        navic pokryti kodu: kolik radku programu a knihoven testy spustily
-      --html            pokryti i jako stranka s obarvenym kodem (htmlcov/index.html,
-                        otevre se v prohlizeci)
+def to_ascii(text):
+    """Text pro terminal: bez diakritiky (jako ostatni vypisy deska.py)."""
+    import unicodedata
+    text = (text or "").translate(_ASCII_MAP)
+    return unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode("ascii")
 
-Volby:
-  --port COMx           seriovy port desky (jinak automaticky; promenna CIRCUITPY_PORT)
-  --drive F:            disk desky (jinak automaticky; promenna CIRCUITPY_PATH)
-  -y, --yes             bez potvrzovaci otazky (wipe, setup, flash)
-  --watch               (upload, main, wipe, setup) po zapisu poslouchaji seriovy port
-                        a overi, ze se program spustil (ukaze jeho prvni vystup)
-  --stop                (upload, main, wipe, setup) pred zapisem zastavi program pres
-                        seriovy port a pak ho jednou spusti
 
-Prace se soubory (save, upload, main, list, wipe, setup) seriovy port NEPOUZIVA -
-soubory se zapisuji primo na disk (jako pri Ctrl+S) a novy kod spusti autoreload.
-Funguje to i s otevrenym Serial Monitorem. Port potrebuji jen prikazy, ktere
-s deskou mluvi: repl, runmain, monitor, plot, stop, reset, check, wipe --format,
-bootloader - pred nimi Serial Monitor odpoj.
-"""
+def to_terminal(md):
+    """Markdown z katalogu -> prosty text pro terminal (bez `` a **, bez diakritiky)."""
+    return to_ascii(md.replace("**", "").replace("`", ""))
+
+
+def catalog_entry(name, tool=None):
+    """Prikaz z katalogu podle jmena nebo aliasu (pro nastroj), nebo None."""
+    for c in COMMANDS_DOC:
+        if tool and tool not in c["tools"]:
+            continue
+        if c["name"] == name or any(name in (per_tool(c.get("aliases", {}), t) or [])
+                                    for t in ([tool] if tool else c["tools"])):
+            return c
+    return None
+
+
+def cmd_options(c, tool):
+    return [o for o in c.get("options", []) if tool in o.get("tools", c["tools"])]
+
+
+def cmd_examples(c, tool):
+    return [(ln.format(t=tool), txt) for ln, txt, tools in c.get("examples", []) if tools is None or tool in tools]
+
+
+def cmd_param(c, tool):
+    p = c.get("param")
+    if not p or tool not in p.get("tools", c["tools"]):
+        return None
+    p = dict(p)
+    p.pop("tools", None)
+    p["choices"] = per_tool(p.get("choices"), tool)
+    return p
+
+
+def opt_text(o):
+    return o["flag"] + (f"={o['arg']}" if o.get("arg") else "")
+
+
+def _wrap(text, width, indent, first=""):
+    import textwrap
+    out = []
+    for i, para in enumerate(text.split("\n")):
+        if not para.strip():
+            out.append("")
+            continue
+        sub = indent + ("  " if para.lstrip().startswith("- ") else "")
+        out.append(textwrap.fill(para, width, initial_indent=first if i == 0 and first else indent,
+                                 subsequent_indent=sub, break_on_hyphens=False))
+    return "\n".join(out)
+
+
+def help_overview(tool):
+    """Prehled prikazu nastroje (cpy help / mpy help) - z katalogu."""
+    prefix = ".\\" + tool
+    lines = [f"Pouziti: {tool} <prikaz> [volby]          (v PowerShellu: {prefix} <prikaz>)",
+             f"Podrobna napoveda k prikazu: {tool} help <prikaz>   (navody: {DOCS_DIR_REL}/)"]
+    for gid, gtitle in CMD_GROUPS:
+        cmds = [c for c in COMMANDS_DOC if c["group"] == gid and tool in c["tools"]]
+        if not cmds:
+            continue
+        lines += ["", to_ascii(gtitle) + ":"]
+        for c in cmds:
+            aliases = per_tool(c.get("aliases", {}), tool) or []
+            head = c["name"] + (f" ({', '.join(aliases)})" if aliases else "")
+            args = to_ascii(per_tool(c.get("args", ""), tool))
+            head = f"  {head} {args}".rstrip()
+            short = to_terminal(per_tool(c["short"], tool))
+            if len(head) < 24:
+                lines.append(_wrap(short, 78, " " * 24, head.ljust(24)))
+            else:
+                lines.append(head)
+                lines.append(_wrap(short, 78, " " * 24))
+    lines += ["", "Volby pro vice prikazu:"]
+    lines += [f"  {flag:<22}{to_ascii(txt)}" for flag, txt in COMMON_OPTIONS[tool]]
+    lines += ["", _wrap(to_terminal(HELP_FOOT[tool]), 78, "")]
+    return "\n".join(lines)
+
+
+def help_command(c, tool):
+    """Podrobna napoveda k jednomu prikazu (cpy help <prikaz>, cpy <prikaz> --help)."""
+    aliases = per_tool(c.get("aliases", {}), tool) or []
+    args = to_ascii(per_tool(c.get("args", ""), tool))
+    lines = [f"{tool} {c['name']} {args}".rstrip() + (f"   (zkratka: {', '.join(aliases)})" if aliases else ""),
+             "  " + to_terminal(per_tool(c["short"], tool)), ""]
+    text = c["text"] + ("\n\n" + c["notes"][tool] if tool in c.get("notes", {}) else "")
+    lines.append(_wrap(to_terminal(text), 78, "  "))
+    facts = []
+    if per_tool(c.get("port"), tool):
+        facts.append("potrebuje seriovy port")
+    if per_tool(c.get("writes"), tool):
+        facts.append("zapisuje na desku")
+    if per_tool(c.get("stops"), tool):
+        facts.append("zastavi program")
+    if c.get("danger"):
+        facts.append("NEVRATNE - smaze data" if c["danger"] == "data" else "MENI FIRMWARE DESKY")
+    if facts:
+        lines += ["", "  " + ", ".join(facts)]
+    opts = cmd_options(c, tool)
+    if opts:
+        lines += ["", "Volby:"]
+        for o in opts:
+            head = f"  {opt_text(o)}"
+            if len(head) < 22:
+                lines.append(_wrap(to_terminal(o["text"]), 78, " " * 22, head.ljust(22)))
+            else:
+                lines += [head, _wrap(to_terminal(o["text"]), 78, " " * 22)]
+    ex = cmd_examples(c, tool)
+    if ex:
+        lines += ["", "Priklady:"]
+        width = max(len(ln) for ln, _ in ex) + 4
+        for ln, txt in ex:
+            lines.append((f"  .\\{ln:<{width}}" + to_ascii(txt)).rstrip())
+    lines += ["", f"Podrobny navod: {DOCS_DIR_REL}/{c['name']}.md"]
+    return "\n".join(lines)
+
+
+def commands_json():
+    """Katalog pro panel ve VS Code (deska.py commands --json)."""
+    basic = {}
+    for b in PANEL_BUTTONS:
+        tool, name = b[3].split()[:2]
+        basic.setdefault((tool, name), b[0])
+    out = []
+    for c in COMMANDS_DOC:
+        for tool in c["tools"]:
+            out.append({
+                "tool": tool, "name": c["name"], "aliases": per_tool(c.get("aliases", {}), tool) or [],
+                "group": c["group"], "args": per_tool(c.get("args", ""), tool),
+                "short": per_tool(c["short"], tool), "text": c["text"], "note": c.get("notes", {}).get(tool),
+                "options": [{"flag": o["flag"], "arg": o.get("arg"), "text": o["text"]} for o in cmd_options(c, tool)],
+                "param": cmd_param(c, tool),
+                "examples": [{"command": ln, "text": txt} for ln, txt in cmd_examples(c, tool)],
+                "port": bool(per_tool(c.get("port"), tool)), "writes": bool(per_tool(c.get("writes"), tool)),
+                "stops": bool(per_tool(c.get("stops"), tool)), "danger": c.get("danger"),
+                "confirm": per_tool(c.get("confirm"), tool), "yes": bool(c.get("yes")),
+                "basic": basic.get((tool, c["name"])), "doc": f"{DOCS_DIR_REL}/{c['name']}.md",
+            })
+    return {"version": 1, "tool": SCRIPT_VERSION, "groups": [{"id": g, "title": t} for g, t in CMD_GROUPS],
+            "commands": out}
+
+
+def cmd_commands(opts):
+    """deska.py commands --json: katalog prikazu pro panel ve VS Code.
+    Diakritika jako \\uXXXX (ensure_ascii) - projde rourou v jakemkoli kodovani."""
+    print(json.dumps(commands_json()))
+
+
+# --- Navody docs/prikazy/*.md (generuje deska.py docs) -----
+def _doc_usage(c):
+    rows = []
+    for tool in c["tools"]:
+        args = per_tool(c.get("args", ""), tool)
+        aliases = per_tool(c.get("aliases", {}), tool) or []
+        rows.append(f"| {TOOL_NAMES[tool]} | `.\\{tool} {c['name']}{(' ' + args) if args else ''}`"
+                    + (f" (zkratka `{', '.join(aliases)}`)" if aliases else "") + " |")
+    return ["| Platforma | Zápis (Windows PowerShell) |", "|---|---|", *rows]
+
+
+def doc_command(c):
+    """Markdown navodu k jednomu prikazu."""
+    shorts = {per_tool(c["short"], t) for t in c["tools"]}
+    title = c["short"] if isinstance(c["short"], str) else per_tool(c["short"], c["tools"][0])
+    lines = [DOCS_MARK, "", f"# `{c['name']}` – {title[0].upper() + title[1:]}", "",
+             f"[← Všechny příkazy](README.md) · skupina **{dict(CMD_GROUPS)[c['group']]}**", ""]
+    if len(shorts) > 1:
+        lines += [f"- **{TOOL_NAMES[t]}:** {per_tool(c['short'], t)}" for t in c["tools"]] + [""]
+    lines += _doc_usage(c) + ["", "Na Linuxu a macOS místo `.\\cpy` / `.\\mpy` pište `./cpy.sh` / `./mpy.sh`.", ""]
+    if c.get("danger"):
+        warn = ("**Pozor: příkaz nevratně smaže data na desce.**" if c["danger"] == "data"
+                else "**Pozor: příkaz mění firmware desky.** Používejte ho jen, když víte, proč.")
+        lines += ["> [!CAUTION]", "> " + warn, ""]
+    lines += ["## Co dělá", "", c["text"], ""]
+    for tool in c["tools"]:
+        if tool in c.get("notes", {}):
+            if len(c["tools"]) > 1:
+                lines += [f"### {TOOL_NAMES[tool]}", ""]
+            lines += [c["notes"][tool], ""]
+    facts = []
+    for key, yes_text in (("port", "potřebuje sériový port (zavřete předtím REPL a Serial Monitor)"),
+                          ("writes", "zapisuje na desku"), ("stops", "zastaví program na desce")):
+        tools = [t for t in c["tools"] if per_tool(c.get(key), t)]
+        if tools:
+            facts.append(f"- {yes_text}" + ("" if len(tools) == len(c["tools"])
+                                            else " – jen " + ", ".join(TOOL_NAMES[t] for t in tools)))
+    if facts:
+        lines += ["## Vlastnosti", "", *facts, ""]
+    opts = {}
+    for tool in c["tools"]:
+        for o in cmd_options(c, tool):
+            opts.setdefault(opt_text(o), [o, []])[1].append(tool)
+    if opts:
+        lines += ["## Volby", "", "| Volba | Co dělá |", "|---|---|"]
+        for text, (o, tools) in opts.items():
+            only = "" if len(tools) == len(c["tools"]) else f" *(jen {', '.join(TOOL_NAMES[t] for t in tools)})*"
+            lines.append(f"| `{text}` | {o['text']}{only} |")
+        lines.append("")
+    lines += ["## Příklady", "", "```powershell"]
+    ex = list(dict.fromkeys(e for tool in c["tools"] for e in cmd_examples(c, tool)))
+    width = max(len(ln) for ln, _ in ex) + 4
+    lines += [(f".\\{ln:<{width}}" + (f"# {txt}" if txt else "")).rstrip() for ln, txt in ex]
+    lines += ["```", ""]
+    basic = [b for b in PANEL_BUTTONS if b[3].split()[1:2] == [c["name"]]]
+    lines += ["## V panelu VS Code", ""]
+    if basic:
+        lines.append("Tlačítko " + ", ".join(f"**{b[2].split('  ', 1)[-1]}** ({b[5][0]})" for b in basic)
+                     + ". Ostatní varianty v nabídce **Další příkazy** nebo pravým tlačítkem myši.")
+    else:
+        lines.append("V bloku desky v nabídce **Další příkazy**; pravým tlačítkem myši i s nápovědou "
+                     "a volbami.")
+    lines.append("")
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines))
+
+
+def doc_index():
+    lines = [DOCS_MARK, "", "# Příkazy `cpy` a `mpy`", "",
+             "Návod ke každému příkazu nástroje `.vscode/deska.py`. V terminálu totéž vypíše "
+             "`.\\cpy help <příkaz>` / `.\\mpy help <příkaz>`, v panelu VS Code ⓘ u příkazu nebo pravé "
+             "tlačítko myši → **Nápověda**.", "",
+             "Sloupce: **C** = CircuitPython (`cpy`), **M** = MicroPython (`mpy`).", ""]
+    for gid, gtitle in CMD_GROUPS:
+        cmds = [c for c in COMMANDS_DOC if c["group"] == gid]
+        if not cmds:
+            continue
+        lines += [f"## {gtitle}", "", "| Příkaz | C | M | Co dělá |", "|---|---|---|---|"]
+        for c in cmds:
+            short = c["short"] if isinstance(c["short"], str) else \
+                " · ".join(f"{'C' if t == 'cpy' else 'M'}: {per_tool(c['short'], t)}" for t in c["tools"])
+            mark = "⚠ " if c.get("danger") else ""
+            lines.append(f"| [`{c['name']}`]({c['name']}.md) | {'✓' if 'cpy' in c['tools'] else ''} | "
+                         f"{'✓' if 'mpy' in c['tools'] else ''} | {mark}{short} |")
+        lines.append("")
+    lines += ["## Volby pro více příkazů", "", "| Volba | CircuitPython | MicroPython |", "|---|---|---|"]
+    for flag in dict.fromkeys(f for t in ("cpy", "mpy") for f, _ in COMMON_OPTIONS[t]):
+        cells = [next((txt for f, txt in COMMON_OPTIONS[t] if f == flag), "–") for t in ("cpy", "mpy")]
+        lines.append(f"| `{flag}` | {cells[0]} | {cells[1]} |")
+    lines += ["", HELP_FOOT["cpy"], "", HELP_FOOT["mpy"], ""]
+    return "\n".join(lines)
+
+
+def docs_files():
+    """{jmeno souboru: obsah} pro docs/prikazy/."""
+    files = {"README.md": doc_index()}
+    for c in COMMANDS_DOC:
+        files[f"{c['name']}.md"] = doc_command(c)
+    return files
+
+
+def cmd_docs(opts):
+    """deska.py docs [--check]: vygeneruje navody docs/prikazy/*.md z katalogu.
+    --check jen porovna (rc 1, kdyz se lisi) - pro testy a pred commitem."""
+    folder = PROJECT / DOCS_DIR_REL
+    want = docs_files()
+    have = {p.name: p.read_text(encoding="utf-8") for p in folder.glob("*.md")} if folder.is_dir() else {}
+    stale = [n for n, t in have.items() if n not in want and DOCS_MARK in t]
+    changed = [n for n, t in want.items() if have.get(n) != t]
+    if opts.has("check"):
+        if changed or stale:
+            say(f"Navody v {DOCS_DIR_REL}/ neodpovidaji katalogu: " + ", ".join(changed + stale), "warn")
+            say("Vygeneruj je: python .vscode/deska.py docs")
+            return 1
+        say(f"Navody v {DOCS_DIR_REL}/ odpovidaji katalogu ({len(want)} souboru).", "done")
+        return 0
+    folder.mkdir(parents=True, exist_ok=True)
+    for n in changed:
+        (folder / n).write_text(want[n], encoding="utf-8", newline="\n")
+    for n in stale:
+        (folder / n).unlink()
+    say(f"{DOCS_DIR_REL}/: zapsano {len(changed)}, smazano {len(stale)}, beze zmeny "
+        f"{len(want) - len(changed)} souboru.", "done")
+    return 0
+
 
 # Tabulky prikazu: jmeno -> (funkce, povolene volby).
 # Funkce CircuitPythonu dostavaji (board, opts), MicroPythonu jen (opts).
@@ -5813,23 +6410,34 @@ def main(argv):
         print(f"{SCRIPT_NAME} {tool} - verze: {SCRIPT_VERSION} ({SCRIPT_DATE})".replace("  ", " "))
         line()
     try:
-        if tool in ("devices", "vscode"):
-            fn = cmd_devices if tool == "devices" else cmd_vscode
-            return fn(parse_args("cpy", argv[1:])) or 0
+        top = {"devices": cmd_devices, "vscode": cmd_vscode, "commands": cmd_commands, "docs": cmd_docs}
+        if tool in top:
+            return top[tool](parse_args("cpy", argv[1:])) or 0
         if tool not in ("mpy", "cpy"):
             print(HELP_MAIN)
             return 0 if tool in ("", "help", "-h", "--help") else 1
         opts = parse_args(tool, argv[1:])
-        commands, helptext = (CPY_COMMANDS, HELP_CPY) if tool == "cpy" else (MPY_COMMANDS, HELP_MPY)
+        commands = CPY_COMMANDS if tool == "cpy" else MPY_COMMANDS
+        # Napoveda: prehled (help), k prikazu (help <prikaz>, <prikaz> --help)
+        about = opts.args[0].lower() if opts.cmd == "help" and opts.args else \
+            (opts.cmd if opts.has("help") and opts.cmd not in (None, "help") else None)
+        if about:
+            entry = catalog_entry(about, tool)
+            if not entry:
+                say(col("ERROR", "error") + f": Neznamy prikaz: {about}")
+                print(help_overview(tool))
+                return 1
+            print(help_command(entry, tool))
+            return 0
         if opts.cmd in (None, "help") or opts.has("help"):
-            print(helptext)
+            print(help_overview(tool))
             return 0
         if opts.cmd == "devices":
             cmd_devices(opts)
             return 0
         if opts.cmd not in commands:
             say(col("ERROR", "error") + f": Neznamy prikaz: {opts.cmd}")
-            print(helptext)
+            print(help_overview(tool))
             return 1
         fn, allowed = commands[opts.cmd]
         unknown = set(opts.flags) - allowed - {"yes"}

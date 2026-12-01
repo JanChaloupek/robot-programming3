@@ -144,13 +144,19 @@ Když žádná deska té platformy připojená není, je blok ztlumený (tlačí
 | **⌨ Konzole (REPL)** *(modré)* | otevře interaktivní Python konzoli na desce (`mpy repl`) |
 | **🗑 Smazat desku** *(červené)* | smaže všechny soubory na desce – VS Code se nejdřív zeptá v dialogu (`mpy wipe`) |
 
-Další příkazy (výpis souborů, diagnostika, graf, …) jsou v terminálu – viz kapitola 5 a `.\mpy help`. Panel na ně odkazuje dole.
+**Všechny ostatní příkazy** (výpis souborů, diagnostika, graf, sledování výstupu, pojmenování desky, …) najdete pod tlačítky v rozbalovacím seznamu **▸ Další příkazy** – podle skupin a s hledáním. Kliknutím příkaz spustíte; když potřebuje parametr (např. soubor), panel se zeptá.
+
+- **ⓘ** u tlačítka i u příkazu ukáže nápovědu přímo v panelu: co příkaz dělá, jeho volby a příklady. Tlačítko **📖 Podrobný návod** otevře návod k příkazu (`docs/prikazy/`).
+- **Pravé tlačítko myši na příkazu:** Spustit · Spustit s volbami… · Nápověda · Podrobný návod · Kopírovat příkaz.
+- **Pravé tlačítko myši na desce:** Vybrat tuto desku · Která to je? (Pico zabliká LED, micro:bit ukáže srdíčko a jméno) · Pojmenovat… · Diagnostika.
+- Příkazy, které mažou data (`wipe`, `setup`), jsou označené ⚠ a před spuštěním se zeptají.
+- Dole je odkaz **📖 Návody ke všem příkazům** ([docs/prikazy/README.md](prikazy/README.md)).
 
 ### B) Spodní stavový řádek (Status Bar)
 Ve stavovém řádku jsou s ikonami jen nejčastější akce: **`MPY Upload`**, **`MPY REPL`**, **`CPY Upload`** a **`CPY REPL`**.
 
 ### C) Paleta příkazů (Command Palette)
-Stiskněte **`Ctrl+Shift+P`** (nebo klávesu **`F1`**) a napište `MicroPython & CircuitPython: Commands` – otevře se rychlá nabídka všech akcí rozdělená podle skupin. Příkaz `… Open Panel` otevře panel jako záložku v editoru.
+Stiskněte **`Ctrl+Shift+P`** (nebo klávesu **`F1`**) a napište `MicroPython & CircuitPython: Commands` – otevře se rychlá nabídka tlačítek rozdělená podle skupin. `… Všechny příkazy…` nabídne všechny příkazy `mpy` i `cpy` s popisem (hledat jde i podle popisu), `… Návody k příkazům` otevře přehled návodů a `… Open Panel` otevře panel jako záložku v editoru.
 
 ---
 
@@ -175,10 +181,12 @@ ERROR: v kroku 2 - port COM4 je obsazeny jinym programem.
        - neni otevreny REPL v jinem okne?
 ```
 
+**Nápověda:** `mpy help` vypíše přehled příkazů podle skupin, `mpy help <příkaz>` (nebo `mpy <příkaz> --help`) podrobnou nápovědu k jednomu příkazu – popis, volby a příklady. Návod ke každému příkazu je i v [docs/prikazy/](prikazy/README.md).
+
 ### A) Příkazy nástroje `mpy`
 
 ```bash
-# Zobrazení nápovědy
+# Zobrazení nápovědy (přehled; s příkazem podrobně, např. mpy help plot)
 mpy help
 
 # 1. Nahrání celého projektu podle pravidel v .vscode/upload.toml

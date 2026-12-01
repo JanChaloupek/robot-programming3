@@ -281,20 +281,36 @@ Panel (rozšíření *MicroPython & CircuitPython Panel*, zdrojový kód v repoz
 | `micropython.commands` | tlačítka: `id`, `name` (text ve stavovém řádku, může mít ikonu `$(play)`), `label` (text v panelu), `command` (příkaz do terminálu), `color`, `group` (blok v panelu), `platform` (`micropython` / `circuitpython` – které desky blok ukazuje; bez připojené desky se ztlumí; blok bez `platform` – *Na PC bez desky* – desky neukazuje a neztlumí se), `statusBar` (`false` = jen v panelu) |
 | `micropython.devicesCommand` | příkaz pro seznam připojených desek: `python .vscode/deska.py devices --json` |
 | `micropython.devicesRefreshSeconds` | jak často seznam obnovovat, když je panel vidět (výchozí 5 s) |
+| `micropython.catalogCommand` | katalog příkazů s nápovědou; když chybí, panel 0.4+ sám použije `python .vscode/deska.py commands --json` |
 | `emeraldwalk.runonsave` | Run on Save: `python .vscode/deska.py cpy save "${relativeFile}"` |
 
 Každé tlačítko jen vloží text příkazu do terminálu `MicroPython`. Seznam desek rozšíření nezjišťuje samo – spouští `devicesCommand` (jen když je panel vidět) a čte jeho JSON. `deska.py devices --json` přitom sériové porty neotevírá, takže nevadí běžícímu REPL ani Serial Monitoru. Když je v bloku víc desek, jsou klikací. Kliknutí nejde do terminálu: panel spustí `deska.py mpy|cpy select` na pozadí a seznam obnoví (viz [Víc desek stejného druhu](#víc-desek-stejného-druhu)).
 
 Všechna tato nastavení **zapisuje příkaz `python .vscode/deska.py vscode`** (volá ho setup). Tlačítka jsou tak definovaná na jediném místě – v seznamu `PANEL_BUTTONS` v oddílu 6 souboru `deska.py`. Rozdíl mezi systémy je jen jeden: Windows volají `python`, Linux a macOS `python3`.
 
-Panel je záměrně **rychlý přístup k základním akcím** (nahrát, spustit / restartovat, konzole, smazat desku; na PC simulace a testy) – ne kopie všech příkazů CLI. Nevratné akce mají 8. položku `confirm` – otázku, kterou VS Code položí v dialogu; příkaz pak má `--yes`, aby se terminál neptal podruhé. Ostatní příkazy jsou v terminálu (`mpy help`, `cpy help`). Než přidáte tlačítko, zvažte, jestli ho studenti opravdu potřebují často.
+Tlačítka jsou **rychlý přístup k základním akcím** (nahrát, spustit / restartovat, konzole, smazat desku; na PC simulace a testy). Nevratné akce mají 8. položku `confirm` – otázku, kterou VS Code položí v dialogu; příkaz pak má `--yes`, aby se terminál neptal podruhé. Než přidáte tlačítko, zvažte, jestli ho studenti opravdu potřebují často.
+
+### Další příkazy, nápověda a kontextová menu (panel 0.4)
+
+Všechny ostatní příkazy ukazuje panel pod tlačítky v rozbalovacím seznamu **Další příkazy** (podle skupin, s hledáním). U každého příkazu i u základního tlačítka je **ⓘ** – nápověda přímo v panelu (popis, volby, příklady) s tlačítkem **Podrobný návod** (`docs/prikazy/<prikaz>.md` v náhledu Markdownu).
+
+Pravé tlačítko myši otevře **nativní kontextové menu VS Code** (`webview/context` v `package.json` panelu, data z atributu `data-vscode-context`):
+
+| Kde | Položky |
+|---|---|
+| příkaz (tlačítko i řádek v Dalších příkazech) | Spustit · Spustit s volbami… · Nápověda · Podrobný návod · Kopírovat příkaz |
+| deska | Vybrat tuto desku · Která to je? (`identify`) · Pojmenovat… (`name`) · Diagnostika (`check`) · Otevřít disk (`open`, jen CircuitPython) |
+
+Akce s deskou z menu běží s `--port` (a `--drive`) té desky, takže nezmění vybranou desku. **Spustit s volbami…** se zeptá na parametr (výběr souboru z projektu, výběr desky, text) a nabídne volby příkazu. Nebezpečné příkazy se potvrzují v modálním dialogu: smazání dat (`wipe`, `setup`) jako dřív, změna firmwaru (`flash`, `bootloader`) důraznějším varováním.
+
+Panel popis příkazů v sobě nemá. Dodá ho `deska.py commands --json` (viz [Katalog příkazů](#katalog-příkazů)) – panel tak vždy ukazuje přesně příkazy a volby nainstalované verze `deska.py` a katalog načte znovu, když se `deska.py` změní. Se starším `deska.py` bez katalogu panel funguje jako dřív (jen tlačítka a odkaz na `help`).
 
 **Jak přidat tlačítko** (např. zastavení programu na CircuitPythonu):
 1. V `deska.py` přidejte do `PANEL_BUTTONS` řádek (id, text ve stavovém řádku, text v panelu, příkaz `deska.py`, barva, blok, ve stavovém řádku?):
    ```python
    ("cpy-stop", "$(debug-stop) CPY Stop", "\u25a0  Zastavit program", "cpy stop", "orange", _CPY, False),
    ```
-   (`deska.py` je čisté ASCII, proto se české znaky a symboly píšou jako `\u00e1` (á) apod.)
+   (v `PANEL_BUTTONS` se české znaky a symboly píšou jako escape `\u00e1` (á) apod., jako ve zbytku kódu; diakritiku přímo mají jen texty katalogu příkazů)
 2. Spusťte `python .vscode/deska.py vscode`.
 3. VS Code nabídne **Přenačíst okno** (nebo `F1` → `Developer: Reload Window`).
 
@@ -334,7 +350,27 @@ Rozšíření do `settings.json` zapisuje dál – při každé aktivaci `python
 
 1. Napište funkci v oddílu 7 (CircuitPython, parametry `board, opts`) nebo 8 (MicroPython, parametr `opts`). Na začátek dejte docstring – co příkaz dělá.
 2. Přidejte ji do tabulky `CPY_COMMANDS` nebo `MPY_COMMANDS` (oddíl 9) spolu s povolenými volbami, např. `"stop": (cp_stop, {"wait"})`.
-3. Doplňte řádek do nápovědy `HELP_CPY` / `HELP_MPY` a do návodu `.md`.
+3. Popište příkaz v katalogu `COMMANDS_DOC` (oddíl 9): skupina, krátký a podrobný popis, každá volba, příklady, případně parametr pro panel a `danger` / `confirm`. Unit test `CatalogTest` ohlídá, že žádný příkaz ani volba popis nemá.
+4. Vygenerujte návody: `python .vscode/deska.py docs` (vznikne `docs/prikazy/<prikaz>.md` a řádek v `docs/prikazy/README.md`).
+
+Nápověda v terminálu (`help`, `help <prikaz>`), seznam v panelu i návody tím jsou hotové – nic dalšího se ručně nepíše.
+
+### Katalog příkazů
+
+`COMMANDS_DOC` v oddílu 9 je **jediný zdroj popisu příkazů**. Vzniká z něj:
+
+| Výstup | Funkce | Kde |
+|---|---|---|
+| přehled `cpy help` / `mpy help` | `help_overview` | terminál |
+| podrobná nápověda `cpy help <prikaz>`, `cpy <prikaz> --help` | `help_command` | terminál |
+| JSON pro panel `deska.py commands --json` | `commands_json` | panel VS Code (Další příkazy, ⓘ, kontextová menu) |
+| návody `docs/prikazy/*.md` | `docs_files`, příkaz `deska.py docs` | GitHub, náhled Markdownu z panelu |
+
+Texty katalogu jsou česky **s diakritikou** a s jednoduchým Markdownem (`` `kód` ``, `**tučně**`, odrážky `- `), proto je `deska.py` od verze 2.13 v UTF-8 (dřív čisté ASCII). Do terminálu jdou bez diakritiky a bez značek Markdownu (`to_terminal`), stejně jako ostatní výpisy `deska.py`. JSON pro panel má diakritiku jako `\uXXXX`, takže projde rourou v jakémkoli kódování.
+
+Hodnota pole může být společná, nebo zvlášť pro nástroj (`{"cpy": …, "mpy": …}`); `notes` jsou poznámky jen pro jednu platformu. `param` říká panelu, na co se zeptat (soubor `files`, seznam `choices` nebo `"devices"`, text), `danger` (`data` / `firmware`) s `confirm` dávají potvrzovací dialog a `yes` znamená, že panel po potvrzení přidá `--yes`.
+
+`docs/prikazy/*.md` se needitují ručně (na začátku mají značku). Po změně katalogu je přegenerujte příkazem `python .vscode/deska.py docs`; `deska.py docs --check` a unit test `CatalogTest` ohlásí, když soubory katalogu neodpovídají.
 
 Užitečné pomocníky: `say()` a `warn()` pro výpis, `confirm()` pro otázku před nevratnou akcí, `CpyError("...")` pro chybu, kterou uvidí student (bez dlouhého výpisu Pythonu), `Repl` pro sériovou konzoli a `mpremote()` pro MicroPython.
 
