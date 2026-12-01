@@ -86,7 +86,7 @@ from collections import deque
 from pathlib import Path
 
 SCRIPT_NAME = "deska.py"
-SCRIPT_VERSION = "2.13"
+SCRIPT_VERSION = "2.14"
 SCRIPT_DATE = "2026-12-01"
 
 
@@ -3925,17 +3925,44 @@ def cp_flash(board, opts):
             raise CpyError("Zruseno.")
         target = to_bootloader(board)
         check_uf2_for(uf2, boot_drive_chip(target))
+    # Co je pripojene uz ted (jine desky) - po nahrani se ceka na NOVY disk nebo port
+    others = {str(d) for d in find_drives(DRIVE_LABEL)}
+    other_ports = {p.device for p in list_ports()}
     say(f"Nahravam {uf2.name} ({fmt_size(uf2.stat().st_size)}) na {target} ...", "info")
     with contextlib.suppress(OSError):          # deska se po zapisu sama odpoji
         shutil.copyfile(uf2, target / uf2.name)
     board._drive = None
-    drive = wait_for(lambda: board.drive_or_none() if not find_boot_drives() else None, 60)
+    if not wait_for(lambda: not Path(target).exists(), 60):
+        raise CpyError(f"Deska zustala v bootloaderu (disk {target}) - je soubor .uf2 urceny pro tuto desku?")
+    drive, port = flash_wait_back(others, other_ports, 30)
     if drive:
-        say(f"Firmware nahran: {read_boot_out(drive)['line']}", "done")
-    elif not find_boot_drives():
-        say("Firmware nahran. Disk CIRCUITPY se neobjevil - mozna jde o jiny firmware (MicroPython?).", "done")
+        say(f"Firmware nahran: {read_boot_out(drive)['line']} (disk {drive})", "done")
+    elif port and is_micropython_port(port):
+        say(f"Firmware nahran: deska se ozvala jako MicroPython na {port.device} - ovladej ji prikazy mpy.", "done")
+    elif port:
+        say(f"Firmware nahran: deska se ozvala na {port.device} ({port.description}).", "done")
     else:
-        raise CpyError("Deska zustala v bootloaderu - je soubor .uf2 urceny pro tuto desku?")
+        say("Firmware nahran. Deska se zatim neozvala (disk CIRCUITPY ani seriovy port) - over .\\cpy devices.", "done")
+
+
+def flash_wait_back(others, other_ports, timeout):
+    """Po nahrani firmwaru: novy disk CIRCUITPY (CircuitPython) nebo novy seriovy
+    port (MicroPython, jiny firmware), ktery pred nahranim nebyl - ne disk jine
+    pripojene desky. Disk ma prednost: u CircuitPythonu se port objevi driv nez disk.
+    Vraci (disk | None, port | None)."""
+    end = time.monotonic() + timeout
+    port = None
+    while time.monotonic() < end:
+        new = [d for d in find_drives(DRIVE_LABEL) if str(d) not in others]
+        if new:
+            return new[0], None
+        ports = [p for p in list_ports() if p.device not in other_ports]
+        if ports:
+            port = ports[0]
+            if is_micropython_port(port):           # jinak (CircuitPython) pockat jeste na disk
+                return None, port
+        time.sleep(0.5)
+    return None, port
 
 
 def cp_select(board, opts):
@@ -4521,18 +4548,27 @@ def mp_run_cp(port, args, root, on_row, on_retry=None, retries=MP_RETRIES):
     return rc, rows[-4:], fail
 
 
-# micro:bit v2: uloziste ma celkem asi 20 kB (namereno: 16 960 B volno
-# vedle 3 kB main.py). Misto se prideluje po blocich 128 B, z nichz asi
-# 126 B jsou data; prvni blok souboru nese i jeho jmeno. Soubor o 1 B tak
-# zabere 128 B. Kapacita micro:bitu v1 zatim nebyla zmerena.
+# micro:bit v2: uloziste ma 160 bloku po 128 B, z kazdeho bloku je 126 B dat
+# (= 20 160 B dat). Soubor zabere ceil((velikost + delka jmena + 3) / 126) bloku.
+# Namereno zapisem do plna (MicroPython 2.0.0 i 2.1.1, 2026-11-27 a 2026-12-01):
+# prazdna deska pojme 20 155 B (soubor '_f' = 20 160 - 2 - 3), soubor 'a.py'
+# o 119 B zabere 1 blok, o 120 B 2 bloky, 245 / 246 B 2 / 3 bloky, 371 / 372 B
+# 3 / 4 bloky; main.py o 3 174 B zabere 26 bloku (3 276 B). Vse v datovych
+# bajtech (126 na blok), stejne jako kapacita. micro:bit v1 zatim nezmereny.
 MICROBIT_FS_BLOCK = 128
 MICROBIT_FS_DATA = 126
-MICROBIT_V2_FS_SIZE = 20160
+MICROBIT_FS_FILE_OVERHEAD = 3           # + delka jmena (v prvnim bloku souboru)
+MICROBIT_V2_FS_SIZE = 160 * MICROBIT_FS_DATA
+
+
+def microbit_blocks(name, size):
+    """Kolik bloku zabere soubor na micro:bitu."""
+    return -(-(size + len(name) + MICROBIT_FS_FILE_OVERHEAD) // MICROBIT_FS_DATA)
 
 
 def microbit_used(files):
-    """Odhad obsazeneho mista na micro:bitu: [(jmeno, velikost)] -> bajty."""
-    return sum(-(-(size + len(name) + 2) // MICROBIT_FS_DATA) * MICROBIT_FS_BLOCK for name, size in files)
+    """Odhad obsazeneho mista na micro:bitu: [(jmeno, velikost)] -> bajty dat (126 na blok)."""
+    return sum(microbit_blocks(name, size) * MICROBIT_FS_DATA for name, size in files)
 
 
 def microbit_space_text(files, machine=""):

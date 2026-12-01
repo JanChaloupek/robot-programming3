@@ -1,6 +1,9 @@
 # MicroPython na BBC micro:bitu
 
-Tento návod vysvětluje, čím se **BBC micro:bit** liší od ostatních desek s MicroPythonem v kurzu (Raspberry Pi Pico, Pico:ed) a proč nástroj `mpy` dělá u micro:bitu některé věci jinak. Všechna čísla jsou naměřená na **micro:bitu v2** (MicroPython 1.15) dne 27. 11. 2026. micro:bit v1 jsme zatím neměřili.
+Tento návod vysvětluje, čím se **BBC micro:bit** liší od ostatních desek s MicroPythonem v kurzu (Raspberry Pi Pico, Pico:ed) a proč nástroj `mpy` dělá u micro:bitu některé věci jinak. Všechna čísla jsou naměřená na **micro:bitu v2** (micro:bit MicroPython 2.0.0, jádro 1.15) dne 27. 11. 2026. micro:bit v1 jsme zatím neměřili.
+
+> [!NOTE]
+> Šablona teď obsahuje novější firmware **micro:bit MicroPython 2.1.1** (jádro 1.18, `firmware/micropython-microbit-v2.1.1.hex`). Na něm jsme 1. 12. 2026 **měření zopakovali** (úložiště, bloky, moduly, RAM, „vejde se?“, chyby přenosu) a prošly všechny testy nástroje `mpy`. Úložiště se chová stejně, import knihovny zabere asi o 1,5 kB RAM víc. Kde se čísla liší, tabulky uvádějí obě verze.
 
 Běžnou práci s MicroPythonem popisuje [MicroPython.md](MicroPython.md), vnitřní fungování nástrojů [Nastroje.md](Nastroje.md).
 
@@ -10,7 +13,7 @@ Běžnou práci s MicroPythonem popisuje [MicroPython.md](MicroPython.md), vnit�
 
 - **Úložiště má jen asi 20 kB.** Dřív dojde místo pro soubory než paměť RAM. Program s knihovnou kolem 19 kB se vejde jen na úplně prázdnou desku.
 - **Nemá složky.** Na desku jdou jen soubory z kořene projektu; knihovny ze složek (`lib/`, `lib_mpy/`) se na micro:bit nenahrávají. Vlastní moduly dávejte vedle `main.py`.
-- **Je na něm starší MicroPython** (1.15). Nezná **f-řetězce** `f"..."`, texty skládejte pomocí `+`.
+- **Má vlastní, starší MicroPython** (jádro 1.15, s firmwarem 2.1.1 jádro 1.18). Nezná **f-řetězce** `f"..."`, texty skládejte pomocí `+`.
 - **Zmenšení souborů pomáhá.** `mpy minify simple` odstraní komentáře a dokumentaci, soubory jsou o 30–45 % menší. `mpy minify full` přejmenuje i lokální proměnné, v našich knihovnách to ušetřilo dalších asi 15 %. `mpy minify max` sloučí program s jeho moduly do jednoho `main.py` a přejmenuje všechno. Je to poslední záchrana, protože chybové hlášky pak přestanou dávat smysl.
 - **Přenos občas selže** falešnou chybou `SyntaxError`. `mpy` to pozná, vypíše důvod a příkaz sám zopakuje.
 - **Bez desky** program vyzkouší `.\mpy sim --microbit` (s připojeným micro:bitem stačí `.\mpy sim`), viz [kapitola 8](#8-simulace-na-pc-mpy-sim---microbit).
@@ -21,10 +24,10 @@ Běžnou práci s MicroPythonem popisuje [MicroPython.md](MicroPython.md), vnit�
 
 | | Raspberry Pi Pico | BBC micro:bit v2 |
 |---|---|---|
-| MicroPython | 1.27 | 1.15 (vlastní varianta pro micro:bit) |
+| MicroPython | 1.27 (šablona: 1.29) | vlastní varianta pro micro:bit: 2.0.0 s jádrem 1.15 (šablona: 2.1.1 s jádrem 1.18) |
 | Úložiště | asi 1,4 MB, se složkami | **asi 20 kB, bez složek** |
 | Volná RAM po startu | asi 240 kB | asi 64 kB |
-| f-řetězce `f"..."` | ano | **ne** (umí je až MicroPython 1.17) |
+| f-řetězce `f"..."` | ano | **ne** – ani ve verzi 2.1.1 (jádro 1.18), sestavení pro micro:bit je má vypnuté (ověřeno 1. 12. 2026) |
 | Předpřeložené soubory `.mpy` | ano | **ne** (soubor `.mpy` deska vůbec nehledá) |
 | Moduly `json`, `re`, `hashlib`, `io` | ano | **ne** |
 | `os.mkdir`, `os.rmdir` | ano | **ne** |
@@ -40,23 +43,32 @@ Podle VID:PID `0D28:0204` nástroj `mpy` pozná, že jde o micro:bit, a přepne 
 
 ### Kolik místa je
 
-Na prázdné desce s `main.py` o velikosti 3 kB je volných **16 960 B**, celkem má úložiště asi **20 kB**. Když dojde místo, nahrávání skončí chybou `No space left on device`. Rozepsaný soubor micro:bit sám zahodí.
+Úložiště má **160 bloků po 128 B**, z každého bloku je 126 B dat – celkem **20 160 B** dat. Prázdná deska pojme soubor o 20 155 B (5 B zabere jméno souboru). S `main.py` o velikosti 3 174 B zbývá **16 879 B**. Stejně to vychází na verzi 2.0.0 i 2.1.1. Když dojde místo, nahrávání skončí chybou `No space left on device`. Rozepsaný soubor micro:bit sám zavře a zahodí.
 
-### Místo se přiděluje po blocích 128 B
+### Místo se přiděluje po blocích
 
-Každý soubor zabere celé bloky po 128 B. Asi 126 B z bloku jsou data, první blok nese i jméno souboru. I soubor o 1 B tedy zabere 128 B.
+Soubor zabere **celé bloky**: počet bloků = (velikost + délka jména + 3) / 126, zaokrouhleno nahoru. I soubor o 1 B tedy zabere celý blok. Naměřeno na souboru `a.py` (jméno 4 znaky, režie 7 B):
 
-Naměřená cena za počet souborů, kdy se stejný kód (2 706 B) rozdělil do více modulů:
+| Velikost souboru | Bloků |
+|---|---|
+| 1 – 119 B | 1 |
+| 120 – 245 B | 2 |
+| 246 – 371 B | 3 |
+| 372 B | 4 |
+
+Podle tohoto vzorce počítá odhad místa i `mpy list`, `mpy check` a `mpy upload`.
+
+Naměřená cena za počet souborů, kdy se stejný kód (16 funkcí, 3 075 B) rozdělil do více modulů (MicroPython 2.1.1):
 
 | Modulů | Zabráno v úložišti | Ztráta | RAM po importu | RAM navíc |
 |---|---|---|---|---|
-| 1 | 2 752 B | +46 B | 5 424 B | – |
-| 2 | 2 752 B | +46 B | 5 360 B | (šum) |
-| 4 | 3 008 B | +302 B | 5 600 B | +176 B |
-| 8 | 3 008 B | +302 B | 5 984 B | +560 B |
-| 16 | 4 032 B | +1 326 B | 6 512 B | +1 088 B |
+| 1 | 3 150 B | +75 B | 3 648 B | – |
+| 2 | 3 276 B | +201 B | 3 472 B | (šum) |
+| 4 | 3 528 B | +453 B | 3 616 B | (šum) |
+| 8 | 4 032 B | +957 B | 3 776 B | +128 B |
+| 16 | 4 032 B | +957 B | 4 432 B | +784 B |
 
-**Každý soubor navíc stojí asi 85 B úložiště a 70 B RAM.** U projektu s pěti moduly je to dohromady jen asi 350 B. Rozdělit kód do více souborů je tedy v pořádku, místo ušetří spíš zmenšení (kapitola 5).
+**Každý soubor navíc stojí v průměru asi 60 B úložiště (půl bloku na konci souboru) a 50 B RAM.** Na verzi 2.0.0 s jiným kódem vyšlo asi 85 B a 70 B. U projektu s pěti moduly je to dohromady jen pár set bajtů. Rozdělit kód do více souborů je tedy v pořádku, místo ušetří spíš zmenšení (kapitola 5).
 
 ### Smazané místo se neuvolní hned
 
@@ -64,7 +76,7 @@ Po smazání souboru micro:bit místo hned nevrátí, uvolní ho až při dalš�
 
 ### Jak zjistit, kolik místa zbývá
 
-`mpy list` a `mpy check` u micro:bitu vypíšou odhad podle bloků po 128 B:
+`mpy list` a `mpy check` u micro:bitu vypíšou odhad podle bloků (126 B dat na blok):
 
 ```text
 Uloziste micro:bitu: obsazeno asi 15.0 kB z asi 19.7 kB (volno asi 4.7 kB, 76 %)
@@ -74,15 +86,15 @@ Uloziste micro:bitu: obsazeno asi 15.0 kB z asi 19.7 kB (volno asi 4.7 kB, 76 %)
 
 ## 4. Paměť RAM
 
-RAM (asi 64 kB volných) na micro:bitu v2 obvykle nedojde. Import knihovny `cely_projekt` (14,6 kB zdrojáku) zabral 9,4 kB RAM. Zmenšení souborů RAM skoro nešetří: deska stejně ukládá přeložený kód, ne zdroják.
+RAM (po startu **64 320 B** volných na 2.0.0 i 2.1.1) na micro:bitu v2 obvykle nedojde. Import knihovny `cely_projekt` (14,6 kB zdrojáku) zabral 11,1 kB RAM na verzi 2.1.1 (9,4 kB na 2.0.0). Zmenšení souborů RAM skoro nešetří: deska stejně ukládá přeložený kód, ne zdroják.
 
-| `cely_projekt.py` | Soubor | RAM po importu |
-|---|---|---|
-| původní | 14 662 B | 9 360 B |
-| zmenšený `simple` | 10 323 B | 9 136 B |
-| zmenšený `full` | 8 261 B | 10 944 B |
+| `cely_projekt.py` | Soubor | RAM po importu – 2.1.1 | RAM po importu – 2.0.0 |
+|---|---|---|---|
+| původní | 14 662 B | 11 088 B | 9 360 B |
+| zmenšený `simple` | 10 323 B | 10 800 B | 9 136 B |
+| zmenšený `full` | 8 261 B | 10 608 B | 10 944 B |
 
-U `full` je RAM dokonce víc: opakované konstanty se uloží do proměnných modulu, a ty v paměti zůstávají.
+Na verzi 2.0.0 zabral `full` RAM dokonce víc (opakované konstanty se uloží do proměnných modulu a ty v paměti zůstanou), na 2.1.1 je nejmenší. Rozdíly jsou ale jen pár procent. Měření na 2.1.1 jsme opakovali – vyšlo bajt po bajtu stejně.
 
 micro:bit v1 má jen 16 kB RAM. Tam může dojít paměť už při překladu velkého souboru (`MemoryError`), zatím jsme to ale neměřili.
 
@@ -94,12 +106,12 @@ micro:bit v1 má jen 16 kB RAM. Tam může dojít paměť už při překladu vel
 
 Úložiště je úzké hrdlo. Knihovna `cely_projekt` (projekt `robotprogramming`, 14,6 kB) a program, který ji používá (4,6 kB), dohromady 19,2 kB, se vejdou jen na čerstvě smazanou desku. Autoři kvůli velikosti museli z knihovny vyřadit světla. Zmenšení ušetří tisíce bajtů:
 
-| Program + knihovna | Velikost | Vejde se? |
+| Program + knihovna | Velikost | Vejde se? (2.1.1, na smazanou desku) |
 |---|---|---|
-| původní | 19 246 B | jen na prázdnou desku |
-| knihovna zmenšená `simple` | 14 907 B | ano, volno asi 4,7 kB |
-| knihovna zmenšená `full` | 12 845 B | ano, volno asi 6,8 kB |
-| obojí sloučené `max` | 9 437 B | ano, volno asi 10,3 kB |
+| původní | 19 246 B | jen na prázdnou desku, volno 751 B |
+| knihovna zmenšená `simple` | 14 907 B | ano, volno 5 035 B |
+| knihovna zmenšená `full` | 12 845 B | ano, volno 7 177 B |
+| obojí sloučené `max` | 9 437 B | ano, volno 10 705 B |
 
 ### Jak
 
@@ -152,7 +164,7 @@ Totéž (kromě `max`) umí `cpy minify`, ale u CircuitPythonu (disk 1 MB) to ob
 - Balíčky ve složkách (např. `lib_mpy/picoed_v2_lib/` na Picu) se neslučují a zůstanou jako cizí knihovny.
 - **Moduly, které `main.py` nepoužívá** (ani přímo, ani přes jiný modul), se při `max` na desku **vůbec nenahrají** – MicroPython spouští jen `main.py` a místo je drahé. Výpis to řekne řádkem `nenahraje se:`, přehled ukáže `.\mpy files`. Datové soubory (`.txt`, `.csv`) se nahrají vždy. Pozor: jiný program spuštěný přes `.\mpy runmain soubor.py` své moduly hledá na desce – pak použijte `mpy minify full` (`runmain` na to upozorní).
 - Sloučení **odmítne** (s vysvětlením a radou použít `full`) program, ve kterém je `import modul` (použití `modul.neco`), `from modul import *`, import místního modulu uvnitř funkce nebo podmínky, relativní import, kruhový import, nebo stejné jméno definované ve dvou modulech. Co by `max` udělal, ukáže předem `mpy minify`.
-- Vyzkoušeno: zkušební program se dvěma moduly se po sloučení spustil správně na micro:bitu i na Picu. Sloučený `cely_projekt` + program (9 437 B) se na micro:bitu přeloží a naimportuje (RAM 9 104 B).
+- Vyzkoušeno: zkušební program se dvěma moduly se po sloučení spustil správně na micro:bitu i na Picu. Sloučený `cely_projekt` + program (9 437 B) se na micro:bitu přeloží a naimportuje (RAM 9 104 B, verze 2.0.0; na 2.1.1 jsme RAM sloučeného programu neměřili – micro:bit nemá `compile()` a import by spustil celý program robota).
 
 ### Co jsme nezvolili
 
@@ -163,7 +175,7 @@ Totéž (kromě `max`) umí `cpy minify`, ale u CircuitPythonu (disk 1 MB) to ob
 
 ## 6. Chyby přenosu a jejich příčiny
 
-Na micro:bitu `mpremote` občas skončí chybou `SyntaxError: invalid syntax` v kódu, který **sám** posílá na desku. Kód dorazí poškozený, nejspíš kvůli řízení toku při přenosu. Stejný příkaz napodruhé projde. Naměřeno: 3 ze 101 příkazů. Stejný problém nejspíš řeší i nástroj `misync` (projekt `microbit-sync`), který nahrávání opakuje, dokud neprojde.
+Na micro:bitu `mpremote` občas skončí chybou `SyntaxError: invalid syntax` v kódu, který **sám** posílá na desku. Kód dorazí poškozený, nejspíš kvůli řízení toku při přenosu. Stejný příkaz napodruhé projde. Naměřeno na 2.0.0: 3 ze 101 příkazů. Na 2.1.1 (1. 12. 2026): 101× nahrání souboru a 50× stejný příkaz `exec` za sebou bez jediné chyby, v sérii střídajících se příkazů (smazání, nahrání, `exec`, restart) ale chyba přišla u 7–19 % příkazů. Chyba tedy s novějším firmwarem nezmizela. Stejný problém nejspíš řeší i nástroj `misync` (projekt `microbit-sync`), který nahrávání opakuje, dokud neprojde.
 
 `mpy` proto z výstupu `mpremote` pozná, **proč** příkaz selhal, a vypíše to před opakováním:
 

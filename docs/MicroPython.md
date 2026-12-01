@@ -18,7 +18,7 @@ V rámci výuky a tohoto projektu je **MicroPython** určen pro následující h
 > [!IMPORTANT]
 > **BBC micro:bit** má jiný MicroPython než ostatní desky:
 > - **Nemá složky.** Knihovny ze složek (`lib/`, `lib_mpy/`) se na něj nenahrávají. Vlastní moduly pro micro:bit dávejte jako soubory přímo do kořene projektu, vedle `main.py` (např. `robot.py`).
-> - **Je starší** (micro:bit v2: MicroPython 1.15) a nezná **f-řetězce** (`f"..."`), ty umí až verze 1.17. Program s nimi skončí hned po spuštění chybou `SyntaxError`. Texty skládejte pomocí `+`: `print("Vzdalenost: " + str(cm))`.
+> - **Má vlastní variantu MicroPythonu** (micro:bit MicroPython 2.x, jádro 1.15 – 1.18) a nezná **f-řetězce** (`f"..."`) – ani nejnovější verze 2.1.1 ze složky `firmware/`, sestavení pro micro:bit je má vypnuté. Program s nimi skončí hned po spuštění chybou `SyntaxError`. Texty skládejte pomocí `+`: `print("Vzdalenost: " + str(cm))`.
 > - Nemá moduly `json`, `re`, `hashlib` a další; místo `machine.Pin` se používá modul `microbit` (`pin0`, `display`, `button_a`).
 > - **Úložiště má jen asi 20 kB.** Větší knihovny zmenšete při nahrávání: `mpy minify simple` (nebo `full`).
 >
